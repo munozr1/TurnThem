@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <math.h>
 #include <random>
 #include "doctest/doctest.h"
@@ -18,8 +19,8 @@ Msg RoundTrip(const Msg& msg) {
         Msg cut;
         CHECK_FALSE(Decode(bytes.data(), n, cut));
     }
-    auto longer = bytes;
-    longer.push_back(0);
+    std::vector<uint8_t> longer(bytes.size() + 1, 0);
+    std::copy(bytes.begin(), bytes.end(), longer.begin());
     Msg extra;
     CHECK_FALSE(Decode(longer.data(), longer.size(), extra));
     return out;
@@ -35,7 +36,7 @@ MsgTick SampleTick() {
     tick.events.push_back(EvProjHit{9, 0, 0, {1.5f, 39.75f}});
     tick.events.push_back(EvWeaponHit{10, 7, 65, {480.0f, 760.0f}});
     tick.events.push_back(EvWeaponHit{11, 7, 0, {480.0f, 760.0f}});
-    tick.events.push_back(EvSquadPlaced{12, Side::White, 4, 12});
+    tick.events.push_back(EvFieldDeployed{12, Side::White, 4, 12});
     InfantryState infantry;
     infantry.id = 13;
     infantry.pos = {180, 500};
@@ -80,7 +81,7 @@ TEST_CASE("server messages round-trip") {
     CHECK(damaged.health == 65);
     CHECK(damaged.point.x == 480.0f);
     CHECK(std::get<EvWeaponHit>(tick.events[4]).health == 0);
-    CHECK(std::get<EvSquadPlaced>(tick.events[5]).squad_id == 12);
+    CHECK(std::get<EvFieldDeployed>(tick.events[5]).deployment_id == 12);
     CHECK(std::get<EvBattleState>(tick.events[6]).infantry[0].id == 13);
 
     MsgTick empty;
@@ -108,7 +109,7 @@ TEST_CASE("out-of-range values are rejected") {
     };
     CHECK(rejects_client({}));
     CHECK(rejects_client({0x7F}));
-    CHECK(rejects_client({0x03, 1, 0, 0, 0, 0, 6, 15, 3, 0})); // unknown card
+    CHECK(rejects_client({0x03, 1, 0, 0, 0, 0, 6, 15, (uint8_t)WeaponType::Count, 0})); // unknown card
     CHECK(rejects_client({0x03, 1, 0, 0, 0, 0, 6, 15, 0, 2})); // invalid phase flag
     CHECK(rejects_server({0x82, 1, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0})); // side 2
     CHECK(rejects_server({0x85, 4, 0}));                     // hand slot 4
@@ -154,6 +155,22 @@ TEST_CASE("battle snapshots reject invalid health, positions, identities and exc
     CHECK(rejects(bad));
     bad = valid;
     bad.infantry[0].health = 0;
+    CHECK(rejects(bad));
+    bad = valid;
+    bad.signals.push_back({Side::Black, 6, 8, kSignalDelay});
+    CHECK_FALSE(rejects(bad));
+    bad.signals[0].ticks_left = 0;
+    CHECK(rejects(bad));
+    bad = valid;
+    bad.infantry[0].jam_ticks = kJamDuration + 1;
+    CHECK(rejects(bad));
+    bad = valid;
+    bad.infantry[0].type = WeaponType::Cannon;
+    CHECK(rejects(bad));
+    bad.infantry[0].type = WeaponType::Count;
+    CHECK(rejects(bad));
+    bad.infantry[0].type = WeaponType::RelayPair;
+    bad.infantry[0].health = Card(WeaponType::RelayPair).health + 1;
     CHECK(rejects(bad));
     bad = valid;
     bad.infantry.push_back(soldier);

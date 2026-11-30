@@ -23,7 +23,7 @@ enum MsgType : uint8_t {
 };
 
 enum EventType : uint8_t { kWeaponPlaced = 1, kProjSpawn = 2, kProjHit = 3, kWeaponHit = 4,
-                           kSquadPlaced = 5, kBattleState = 6 };
+                           kFieldDeployed = 5, kBattleState = 6 };
 
 // readers that reject out-of-range enums and cells
 bool ReadSide(ByteReader& in, Side& side) {
@@ -72,6 +72,13 @@ void WriteBattleState(ByteWriter& out, const EvBattleState& state) {
         out.u32(unit.target_id);
         out.u8((uint8_t)unit.phase);
         out.u16(unit.cooldown);
+        out.u8((uint8_t)unit.type);
+        out.u8(unit.jam_ticks);
+    }
+    out.u8((uint8_t)state.signals.size());
+    for (const auto& signal : state.signals) {
+        out.u8((uint8_t)signal.side);
+        out.u8(signal.col); out.u8(signal.row); out.u8(signal.ticks_left);
     }
 }
 
@@ -98,13 +105,25 @@ bool ReadBattleState(ByteReader& in, EvBattleState& state) {
         unit.target_id = in.u32();
         const uint8_t phase = in.u8();
         unit.cooldown = in.u16();
-        if (!unit.health || unit.health > kInfantryMaxHealth || target >= (uint8_t)CombatTargetKind::Count ||
-            phase >= (uint8_t)InfantryPhase::Count || unit.cooldown > kInfantryAttackTicks ||
+        if (!ReadWeaponType(in, unit.type) || !IsMobile(unit.type)) return false;
+        unit.jam_ticks = in.u8();
+        if (unit.jam_ticks > kJamDuration || !unit.health || unit.health > Card(unit.type).health || target >= (uint8_t)CombatTargetKind::Count ||
+            phase >= (uint8_t)InfantryPhase::Count || unit.cooldown > Card(unit.type).attack_ticks ||
             ++counts[(int)unit.side] > kMaxInfantryPerSide) return false;
         for (const InfantryState& previous : state.infantry) if (previous.id == unit.id) return false;
         unit.target_kind = (CombatTargetKind)target;
         unit.phase = (InfantryPhase)phase;
         state.infantry.push_back(unit);
+    }
+    const uint8_t orders = in.u8();
+    // A player at the supply cap cannot pay for more than this in one warning window.
+    if (orders > 2 * (kMaxElixir / CardCost(WeaponType::SignalJam) + 1)) return false;
+    for (int i = 0; i < orders; ++i) {
+        SignalOrder signal{};
+        if (!ReadSide(in, signal.side) || !ReadCell(in, signal.col, signal.row)) return false;
+        signal.ticks_left = in.u8();
+        if (!signal.ticks_left || signal.ticks_left > kSignalDelay) return false;
+        state.signals.push_back(signal);
     }
     return in.ok();
 }
@@ -201,6 +220,7 @@ std::vector<uint8_t> Encode(const ServerMsg& msg) {
             for (WeaponType card : m.hand) out.u8((uint8_t)card);
             out.u16((uint16_t)m.start_elixir);
             out.u16((uint16_t)m.setup_elixir);
+            out.u8((uint8_t)m.next);
         } else if constexpr (std::is_same_v<T, MsgTick>) {
             out.u8(kTick);
             out.u32(m.tick);
@@ -235,12 +255,13 @@ std::vector<uint8_t> Encode(const ServerMsg& msg) {
                         out.u32(e.weapon_id);
                         out.u16(e.health);
                         WriteVec(out, e.point);
-                    } else if constexpr (std::is_same_v<E, EvSquadPlaced>) {
-                        out.u8(kSquadPlaced);
-                        out.u32(e.squad_id);
+                    } else if constexpr (std::is_same_v<E, EvFieldDeployed>) {
+                        out.u8(kFieldDeployed);
+                        out.u32(e.deployment_id);
                         out.u8((uint8_t)e.side);
                         out.u8(e.col);
                         out.u8(e.row);
+                        out.u8((uint8_t)e.type);
                     } else {
                         out.u8(kBattleState);
                         WriteBattleState(out, e);
@@ -256,6 +277,7 @@ std::vector<uint8_t> Encode(const ServerMsg& msg) {
             out.u8(kHandSlot);
             out.u8(m.slot);
             out.u8((uint8_t)m.type);
+            out.u8((uint8_t)m.next);
         } else {
             out.u8(kMatchEnd);
             out.u8((uint8_t)m.reason);
@@ -306,6 +328,7 @@ bool Decode(const uint8_t* data, size_t size, ServerMsg& out) {
                 if (!ReadWeaponType(in, card)) return false;
             m.start_elixir = in.u16();
             m.setup_elixir = in.u16();
+            if (!ReadWeaponType(in, m.next)) return false;
             if (m.end_tick < m.start_tick || m.start_elixir > kMaxElixirPoints || m.setup_elixir > kMaxElixirPoints) return false;
             out = m;
             break;
@@ -326,7 +349,7 @@ bool Decode(const uint8_t* data, size_t size, ServerMsg& out) {
                         EvWeaponPlaced e;
                         e.weapon_id = in.u32();
                         if (!ReadWeaponType(in, e.type) || !ReadSide(in, e.side) || !ReadCell(in, e.col, e.row)) return false;
-                        if (!e.weapon_id || e.type == WeaponType::Infantry) return false;
+                        if (!e.weapon_id || !IsEmplacement(e.type)) return false;
                         m.events.push_back(e);
                         break;
                     }
@@ -354,10 +377,11 @@ bool Decode(const uint8_t* data, size_t size, ServerMsg& out) {
                         m.events.push_back(e);
                         break;
                     }
-                    case kSquadPlaced: {
-                        EvSquadPlaced e;
-                        e.squad_id = in.u32();
-                        if (!e.squad_id || !ReadSide(in, e.side) || !ReadCell(in, e.col, e.row)) return false;
+                    case kFieldDeployed: {
+                        EvFieldDeployed e;
+                        e.deployment_id = in.u32();
+                        if (!e.deployment_id || !ReadSide(in, e.side) || !ReadCell(in, e.col, e.row) ||
+                            !ReadWeaponType(in, e.type) || IsEmplacement(e.type)) return false;
                         m.events.push_back(e);
                         break;
                     }
@@ -386,7 +410,7 @@ bool Decode(const uint8_t* data, size_t size, ServerMsg& out) {
         case kHandSlot: {
             MsgHandSlot m;
             m.slot = in.u8();
-            if (m.slot >= kHandSize || !ReadWeaponType(in, m.type)) return false;
+            if (m.slot >= kHandSize || !ReadWeaponType(in, m.type) || !ReadWeaponType(in, m.next)) return false;
             out = m;
             break;
         }

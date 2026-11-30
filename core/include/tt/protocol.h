@@ -9,7 +9,7 @@
 // byte is the message type, all integers little-endian, floats as IEEE-754 bits.
 namespace tt {
 
-constexpr uint32_t kProtocolVersion = 4; // setup, headquarters and infantry squads
+constexpr uint32_t kProtocolVersion = 8; // company card identities in deployments and snapshots
 constexpr uint16_t kDefaultPort = 7777;
 constexpr uint32_t kChecksumEvery = 60;  // ticks between battle-state checksums
 
@@ -58,7 +58,7 @@ struct MsgPlaceRequest {
 using ClientMsg = std::variant<MsgFindMatch, MsgCancelFind, MsgLeaveMatch, MsgPlaceRequest>;
 
 // server -> client
-using TickEvent = std::variant<EvWeaponPlaced, EvProjSpawned, EvProjHit, EvWeaponHit, EvSquadPlaced, EvBattleState>;
+using TickEvent = std::variant<EvWeaponPlaced, EvProjSpawned, EvProjHit, EvWeaponHit, EvFieldDeployed, EvBattleState>;
 struct MsgQueued {};
 struct MsgMatchStart {
     uint32_t match_id;
@@ -67,6 +67,7 @@ struct MsgMatchStart {
     Hand hand;
     ElixirPoints start_elixir = kStartElixirPoints; // the client mirrors elixir from here
     ElixirPoints setup_elixir = ElixirToPoints(6);
+    WeaponType next = WeaponType::DrumTeam;
 };
 // sent every tick, events or not: it is also the clock
 struct MsgTick {
@@ -83,6 +84,7 @@ struct MsgPlaceResult {
 struct MsgHandSlot {
     uint8_t slot;
     WeaponType type;
+    WeaponType next = WeaponType::DrumTeam;
 };
 struct MsgMatchEnd {
     EndReason reason;

@@ -17,12 +17,14 @@ void MatchView::Reset(const MsgMatchStart& start, double now_s) {
     weapons_.clear();
     bases_ = MakeHeadquarters();
     infantry_.clear();
+    signals_.clear();
     previous_infantry_.clear();
     projectiles_.clear();
     ghosts_.clear();
     for (int i = 0; i < kHandSize; i++) hand_[i] = {start.hand[i], false};
     elixir_ = start.start_elixir;
     setup_elixir_ = start.setup_elixir;
+    next_card_ = start.next;
     buffered_.clear();
     early_hits_.clear();
     result_.reset();
@@ -77,6 +79,7 @@ void MatchView::OnMessage(const ServerMsg& msg, double now_s) {
         }
     } else if (auto* slot = std::get_if<MsgHandSlot>(&msg)) {
         hand_[slot->slot] = {slot->type, false};
+        next_card_ = slot->next;
     } else if (auto* end = std::get_if<MsgMatchEnd>(&msg)) {
         result_ = *end;
     }
@@ -135,13 +138,13 @@ void MatchView::ApplyTick(const MsgTick& tick) {
             projectiles_.erase(std::remove_if(projectiles_.begin(), projectiles_.end(),
                                               [&](const ViewProjectile& p) { return p.id == hit->proj_id; }),
                                projectiles_.end());
-        } else if (auto* squad = std::get_if<EvSquadPlaced>(&event)) {
-            if (squad->side == side_) {
-                elixir_ -= CardCostPoints(WeaponType::Infantry);
+        } else if (auto* order = std::get_if<EvFieldDeployed>(&event)) {
+            if (order->side == side_) {
+                elixir_ -= CardCostPoints(order->type);
                 ghosts_.erase(std::remove_if(ghosts_.begin(), ghosts_.end(), [&](const Ghost& ghost) {
-                    return ghost.weapon_id == squad->squad_id ||
-                           (ghost.weapon_id == 0 && ghost.type == WeaponType::Infantry &&
-                            ghost.col == squad->col && ghost.row == squad->row);
+                    return ghost.weapon_id == order->deployment_id ||
+                           (ghost.weapon_id == 0 && ghost.type == order->type &&
+                            ghost.col == order->col && ghost.row == order->row);
                 }), ghosts_.end());
             }
         } else if (auto* state = std::get_if<EvBattleState>(&event)) {
@@ -149,10 +152,11 @@ void MatchView::ApplyTick(const MsgTick& tick) {
             for (const InfantryState& unit : infantry_) previous_infantry_[unit.id] = unit.pos;
             bases_ = state->bases;
             infantry_ = state->infantry;
+            signals_ = state->signals;
         }
     }
     if (tick.has_checksum) {
-        if (BattleChecksum(grid_, weapons_, bases_, infantry_) == tick.checksum) checksums_verified_++;
+        if (BattleChecksum(grid_, weapons_, bases_, infantry_, signals_) == tick.checksum) checksums_verified_++;
         else checksum_mismatches_++;
     }
     applied_tick_ = tick.tick;
@@ -246,20 +250,19 @@ PlaceError MatchView::CheckDeployment(WeaponType type, int col, int row) const {
     Grid reserved = grid_;
     std::vector<InfantryState> infantry = infantry_;
     for (const Ghost& ghost : ghosts_) {
-        if (ghost.type == WeaponType::Infantry) {
-            for (Vec2 pos : SquadPositions(side_, ghost.col, ghost.row)) {
+        if (IsMobile(ghost.type)) {
+            for (Vec2 pos : SquadPositions(side_, ghost.col, ghost.row, ghost.type)) {
                 InfantryState soldier;
                 soldier.side = side_;
+                soldier.type = ghost.type;
                 soldier.pos = pos;
                 infantry.push_back(soldier);
             }
-        } else {
+        } else if (IsEmplacement(ghost.type)) {
             reserved.MarkWeapon(ghost.col, ghost.row);
         }
     }
-    return type == WeaponType::Infantry
-        ? ValidateInfantryPlacement(reserved, side_, col, row, infantry)
-        : ValidateArtilleryPlacement(reserved, side_, col, row, infantry);
+    return ValidateCardPlacement(reserved, side_, col, row, infantry, type);
 }
 
 PlaceError MatchView::CheckLocal(int col, int row) const {
@@ -282,7 +285,7 @@ PlaceError MatchView::CheckPlace(uint8_t slot, int col, int row) const {
     if (slot >= kHandSize || !hand_[slot].type || hand_[slot].pending) return PlaceError::BadSlot;
     if (phase() != Phase::Running && phase() != Phase::Setup) return PlaceError::NotRunning;
     const WeaponType type = *hand_[slot].type;
-    if (phase() == Phase::Setup && type == WeaponType::Infantry) return PlaceError::SetupArtilleryOnly;
+    if (phase() == Phase::Setup && !IsEmplacement(type)) return PlaceError::SetupArtilleryOnly;
     const PlaceError err = CheckDeployment(type, col, row);
     if (err != PlaceError::Ok) return err;
     if (!CanAfford(type)) return PlaceError::NotEnoughElixir;

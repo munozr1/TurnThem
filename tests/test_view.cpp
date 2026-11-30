@@ -358,7 +358,7 @@ TEST_CASE("a three-soldier card settles once across early and late acknowledgeme
         soldier.pos = positions[i];
         state.infantry.push_back(soldier);
     }
-    view.OnMessage(MsgTick{1, false, 0, {EvSquadPlaced{1, Side::White, 3, 15}, state}}, 1.0 / kTickRate);
+    view.OnMessage(MsgTick{1, false, 0, {EvFieldDeployed{1, Side::White, 3, 15}, state}}, 1.0 / kTickRate);
     view.Update(1.0 / kTickRate + 0.001);
     REQUIRE(view.infantry().size() == 3);
     CHECK(view.ghosts().empty());

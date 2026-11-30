@@ -1,7 +1,7 @@
 # TurnThem
 
 A real-time 1v1 battlefield game built with Raylib. Set up artillery, deploy
-three-soldier rifle squads as Supplies arrive, and destroy the opposing main
+a eight-card company as Supplies arrive, and destroy the opposing main
 base. The fixed arena has mirrored deployment zones; ground never changes hands.
 
 Working on a feature or fix? Start with the [contribution guide](CONTRIBUTING.md) to choose a branch, check your change, and open a pull request.
@@ -46,22 +46,36 @@ Start the game with `./build/TurnThem`.
 - **Practice**: play against a bot on your own machine, no server needed.
 - **Find Match**: connect to a server and get paired with the next player who is waiting.
 
-Drag a card from the deck onto your half of the battlefield. Press Esc to leave a match.
+Drag units and guns onto your half of the battlefield. Drag Signal Jam onto either half. Press Esc to leave a match.
 
 - **Setup (20 seconds):** spend a separate allowance of 6 Supplies on starting
   artillery. Guns cost 3 each. Infantry is unavailable during setup; weapons
   remain idle and Supplies do not regenerate. Unspent setup allowance expires.
-- **Combat (3 minutes):** both sides start with 5 live Supplies. Deploy guns or
-  a **Rifle Squad** while your existing forces fight automatically.
-- **Rifle Squad:** one card costs 3 Supplies and deploys three soldiers. Each
-  advances toward the enemy HQ, stops within rifle range of an encountered
-  enemy, attacks until it is defeated, then moves on. Soldiers have individual
-  health and navigate around fixed emplacements. Each side can field up to 24
-  living soldiers; a blocked formation or full unit limit rejects the whole card
-  without spending Supplies.
+- **Combat (3 minutes):** each side starts with 5 Supplies and the same four
+  cards in hand. Playing a card draws the displayed reserve and places the
+  spent card at the back of your own queue. The initial reserves are Drum
+  Team, Relay Pair, Axle Guard, then Signal Jam. Setup purchases and rejected drops keep
+  the combat rotation intact.
 - **Victory:** destroy the opposing 1,200-health main base. If both bases are
   destroyed on the same tick, or both survive the combat timer, the result is a
   draw. Leaving during setup cancels the match; leaving combat forfeits it.
+
+### The starter company
+
+| Card | Supplies | Field role |
+| --- | ---: | --- |
+| Cannon | 3 | Covers a straight firing lane. Place it during setup to guard an approach. |
+| S-Cannon | 3 | Sweeps several angles and can intercept an off-center push. |
+| Rifle Squad | 3 | Three riflemen screen a push and can overwhelm a lone Axle Guard. |
+| Breach Rig | 5 | A slow tracked unit attacks emplacements and HQ. Give it an escort to keep defenders off it. |
+| Drum Team | 3 | Its bursts hit enemy troops clustered around the impact. Spread out or send a single durable defender. |
+| Relay Pair | 2 | Two fast scouts buy time or reinforce a push while cycling to the next card. |
+| Axle Guard | 4 | A single specialist deals triple its normal hit to a Breach Rig. Several ordinary troops can overwhelm it. |
+| Signal Jam | 2 | Mark either half of the field. After 0.6 seconds, enemy mobile units in the circle stop firing for 1.5 seconds. They can still move. |
+
+The field cap is 24 mobile units per side. A formation needs space for every
+member before it spends Supplies. Emplacement shells deal 35 damage to field
+units and 12 to a fortified HQ. That gives defenders time to counter a push.
 
 Artillery needs a free cell with clearance from other emplacements; the base
 area is reserved. Infantry does not permanently occupy grid cells. Friendly

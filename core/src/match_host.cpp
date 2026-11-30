@@ -5,7 +5,7 @@ namespace tt {
 MatchHost::MatchHost(uint32_t match_id, const MatchConfig& config) : id_(match_id), match_(config) {
     for (Side side : {Side::White, Side::Black}) {
         Send(side, MsgMatchStart{id_, side, match_.start_tick(), match_.end_tick(), match_.hand(side),
-                                 match_.elixir(side), match_.setup_elixir(side)});
+                                 match_.elixir(side), match_.setup_elixir(side), match_.next_card(side)});
     }
 }
 
@@ -44,10 +44,10 @@ void MatchHost::Step() {
         else if (auto* e = std::get_if<EvProjSpawned>(&event)) shared.events.push_back(*e);
         else if (auto* e = std::get_if<EvProjHit>(&event)) shared.events.push_back(*e);
         else if (auto* e = std::get_if<EvWeaponHit>(&event)) shared.events.push_back(*e);
-        else if (auto* e = std::get_if<EvSquadPlaced>(&event)) shared.events.push_back(*e);
+        else if (auto* e = std::get_if<EvFieldDeployed>(&event)) shared.events.push_back(*e);
         else if (auto* e = std::get_if<EvBattleState>(&event)) shared.events.push_back(*e);
         else if (auto* e = std::get_if<EvPlaceResult>(&event)) private_msgs.push_back({e->to, MsgPlaceResult{e->req_id, e->err, e->weapon_id}});
-        else if (auto* e = std::get_if<EvHandSlot>(&event)) private_msgs.push_back({e->to, MsgHandSlot{e->slot, e->type}});
+        else if (auto* e = std::get_if<EvHandSlot>(&event)) private_msgs.push_back({e->to, MsgHandSlot{e->slot, e->type, e->next}});
         else ended = &std::get<EvMatchEnded>(event);
     }
 

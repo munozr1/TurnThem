@@ -139,8 +139,8 @@ TEST_CASE("one squad card deploys three distinct soldiers and spends only once")
     const auto events = StepN(match, 1);
     REQUIRE(Only<EvPlaceResult>(events).size() == 1);
     CHECK(Only<EvPlaceResult>(events)[0].err == PlaceError::Ok);
-    REQUIRE(Only<EvSquadPlaced>(events).size() == 1);
-    CHECK(Only<EvPlaceResult>(events)[0].weapon_id == Only<EvSquadPlaced>(events)[0].squad_id);
+    REQUIRE(Only<EvFieldDeployed>(events).size() == 1);
+    CHECK(Only<EvPlaceResult>(events)[0].weapon_id == Only<EvFieldDeployed>(events)[0].deployment_id);
     CHECK(Only<EvHandSlot>(events).size() == 1);
     CHECK(Only<EvWeaponPlaced>(events).empty());
     REQUIRE(match.infantry().size() == kSquadSize);
@@ -162,7 +162,7 @@ TEST_CASE("failed squad placement leaves no partial soldiers or resource charge"
     const auto events = StepN(match, 1);
     REQUIRE(Only<EvPlaceResult>(events).size() == 1);
     CHECK(Only<EvPlaceResult>(events)[0].err != PlaceError::Ok);
-    CHECK(Only<EvSquadPlaced>(events).empty());
+    CHECK(Only<EvFieldDeployed>(events).empty());
     CHECK(Only<EvHandSlot>(events).empty());
     CHECK(match.infantry().empty());
     CHECK(match.hand(Side::White) == before);
@@ -173,6 +173,9 @@ TEST_CASE("artillery shells cross empty enemy ground and destroy the enemy headq
     for (Side side : {Side::White, Side::Black}) {
         Match match(Quick(0, 3600));
         REQUIRE(Place(match, side, 6, side == Side::White ? 10 : 9) == PlaceError::Ok);
+        while (match.tick() < 120 && match.bases()[(int)Opponent(side)].health == kBaseMaxHealth)
+            StepN(match, 1);
+        CHECK(match.bases()[(int)Opponent(side)].health == kBaseMaxHealth - kShellHeadquartersDamage);
         const auto events = StepN(match, 3601);
         const auto end = Only<EvMatchEnded>(events);
         REQUIRE(end.size() == 1);
@@ -345,7 +348,7 @@ TEST_CASE("every squad member flanks firing allies instead of queuing outside HQ
         StepN(match, 6);
         REQUIRE(Place(match, side, col(1), row(13), 1) == PlaceError::Ok);
         StepN(match, 6);
-        REQUIRE(Place(match, side, col(8), row(15), 3) == PlaceError::Ok);
+        REQUIRE(Place(match, side, col(8), row(15), 0) == PlaceError::Ok);
         StepTo(match, match.start_tick());
         REQUIRE(Place(match, side, col(4), row(17), 2) == PlaceError::Ok);
         StepN(match, 1000);

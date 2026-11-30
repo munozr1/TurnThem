@@ -1,5 +1,6 @@
 #include "doctest/doctest.h"
 #include "weapon_visual.h"
+#include <initializer_list>
 
 TEST_CASE("weapon art recoils only after real shots for either side") {
     for (tt::WeaponType type : {tt::WeaponType::Cannon, tt::WeaponType::SCannon}) {

@@ -124,6 +124,7 @@ if(TURNTHEM_BUILD_TESTS)
     add_executable(turnthem_tests
         tests/main.cpp
         tests/test_battle.cpp
+        tests/test_company.cpp
         tests/test_grid.cpp
         tests/test_collision.cpp
         tests/test_weapons.cpp

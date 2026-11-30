@@ -71,7 +71,7 @@ TEST_CASE("placing a card costs 3 elixir and is refused when you can't afford it
     CHECK(match.grid().at(8, 15).occupied == false);
 
     // exactly when the elixir is there, it goes through
-    const ElixirPoints missing = CardCostPoints(WeaponType::Cannon) - match.elixir(Side::White);
+    const ElixirPoints missing = CardCostPoints(before[0]) - match.elixir(Side::White);
     StepTo(match, match.tick() + missing - 1); // the Place() step itself adds the last point
     CHECK(Place(match, Side::White, 8, 15) == PlaceError::Ok);
     CHECK(match.elixir(Side::White) == 0);
