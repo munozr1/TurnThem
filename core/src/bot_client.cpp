@@ -28,12 +28,21 @@ void BotClient::Pump(double now_s) {
     if ((view_.phase() != MatchView::Phase::Running && view_.phase() != MatchView::Phase::Countdown) ||
         now_s < next_place_) return;
     next_place_ = now_s + place_every_s_;
-    const uint8_t first = (uint8_t)(rng_() % kHandSize);
+    std::array<WeaponType, kHandSize> hand;
+    for (int i = 0; i < kHandSize; ++i) {
+        const auto& slot = view_.hand()[i];
+        hand[i] = slot.pending ? WeaponType::Count : slot.type.value_or(WeaponType::Count);
+    }
+    const auto response = CompanyResponse(view_.side(), view_.infantry(), hand);
+    const uint8_t first = response ? response->slot : (uint8_t)(rng_() % kHandSize);
     for (uint8_t i = 0; i < kHandSize; i++) {
         const uint8_t slot = (uint8_t)((first + i) % kHandSize);
-        const auto choice = ChooseBotPlacement(view_.grid(), view_.side(), rng_, [&](int col, int row) {
-            return view_.CheckPlace(slot, col, row) == PlaceError::Ok;
-        });
+        const int lane = response && i == 0 ? response->col : kCols / 2;
+        if (i == 0 && response && !view_.CanAfford(hand[slot])) return;
+        const auto choice = hand[slot] == WeaponType::SignalJam ? ChooseSignalTarget(view_.side(), view_.infantry()) :
+            ChooseBotPlacement(view_.grid(), view_.side(), rng_, [&](int col, int row) {
+                return view_.CheckPlace(slot, col, row) == PlaceError::Ok;
+            }, lane);
         if (!choice) continue;
         if (auto request = view_.RequestPlace(slot, choice->col, choice->row)) {
             link_->Send(*request);

@@ -31,16 +31,19 @@ void LoopbackLink::BotAct() {
     const bool setup = match.phase() == MatchPhase::Setup;
     const ElixirPoints available = setup ? match.setup_elixir(bot) : match.elixir(bot);
     bot_next_tick_ = match.tick() + 20;
-    const uint8_t first = (uint8_t)(rng_() % kHandSize);
+    const auto& cards = match.hand(bot);
+    const auto response = CompanyResponse(bot, match.infantry(), cards);
+    const uint8_t first = response ? response->slot : (uint8_t)(rng_() % kHandSize);
     for (uint8_t i = 0; i < kHandSize; i++) {
         const uint8_t slot = (uint8_t)((first + i) % kHandSize);
+        const int lane = response && i == 0 ? response->col : kCols / 2;
         const WeaponType card = match.hand(bot)[slot];
-        if ((setup && card == WeaponType::Infantry) || available < CardCostPoints(card)) continue;
-        const auto choice = ChooseBotPlacement(match.grid(), bot, rng_, [&](int col, int row) {
-            if (card == WeaponType::Infantry)
-                return ValidateInfantryPlacement(match.grid(), bot, col, row, match.infantry()) == PlaceError::Ok;
-            return ValidateArtilleryPlacement(match.grid(), bot, col, row, match.infantry()) == PlaceError::Ok;
-        });
+        if (i == 0 && response && !setup && available < CardCostPoints(card)) return;
+        if ((setup && !IsEmplacement(card)) || available < CardCostPoints(card)) continue;
+        const auto choice = card == WeaponType::SignalJam ? ChooseSignalTarget(bot, match.infantry()) :
+            ChooseBotPlacement(match.grid(), bot, rng_, [&](int col, int row) {
+                return ValidateCardPlacement(match.grid(), bot, col, row, match.infantry(), card) == PlaceError::Ok;
+            }, lane);
         if (!choice) continue;
         host_->OnClientMessage(bot, MsgPlaceRequest{bot_req_id_++, slot, choice->col, choice->row, card, setup});
         bot_next_tick_ = match.tick() + 30 + (uint32_t)(rng_() % 90);

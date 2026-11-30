@@ -41,30 +41,30 @@ void Deck::Draw(const Hand& hand, int dragging, tt::ElixirPoints available, bool
         // a spent card stays dimmed until the server deals its replacement; an
         // unaffordable one until the supplies arrive
         const bool affordable = available >= tt::CardCostPoints(*hand[i].type);
-        const bool infantry = *hand[i].type == tt::WeaponType::Infantry;
-        const bool locked = setup && infantry;
+        const tt::WeaponType type = *hand[i].type;
+        const tt::CardSpec& card = tt::Card(type);
+        const bool field_card = !tt::IsEmplacement(type);
+        const bool locked = setup && field_card;
         const bool ready = affordable && !hand[i].pending && !locked;
         DrawRectangleRec({slot.x + 3, slot.y + 3, slot.width - 6, slot.height - 6}, ready ? kOlive : kSteel);
         // Reuse the atlas silhouette on a field-equipment plate.
-        if (infantry) {
-            DrawSquadIcon({slot.x + slot.width / 2, slot.y + 61}, tt::Side::White, ready ? 1.0f : 0.45f);
-            DrawText("3 RIFLEMEN", (int)(slot.x + (slot.width - MeasureText("3 RIFLEMEN", 10)) / 2),
-                     (int)slot.y + 85, 10, kMuted);
+        if (field_card) {
+            DrawFieldCardIcon(type, {slot.x + slot.width / 2, slot.y + 61}, tt::Side::White, ready ? 1.0f : 0.45f);
         } else {
             const Rectangle frame = sprites_.weapon(*hand[i].type).frames[0];
             const Vector2 pos = {slot.x + (slot.width - frame.width) / 2, slot.y + 30};
             DrawTextureRec(sprites_.texture(), frame, pos, ready ? kInk : Color{125, 133, 120, 170});
         }
 
+        const char* detail = hand[i].pending ? "Deploying" : locked ? "Combat only" : card.role;
+        DrawText(detail, (int)(slot.x + (slot.width - MeasureText(detail, 10)) / 2),
+                 (int)slot.y + 85, 10, ready ? kInk : kMuted);
         const Rectangle badge = {slot.x + 5, slot.y + 5, 42, 22};
         DrawRectangleRec(badge, ready ? kKhaki : kMuted);
         DrawCrate({badge.x + 4, badge.y + 5, 15, 12}, kOlive);
         const char* cost = TextFormat("%d", tt::CardCost(*hand[i].type));
         DrawText(cost, (int)badge.x + 25, (int)badge.y + 3, 16, kShadow);
-        const char* label = hand[i].pending ? "PENDING" : locked ? "IN BATTLE" :
-                            !affordable ? (setup ? "NO ALLOWANCE" : "RESUPPLY") :
-                            infantry ? "RIFLE SQUAD" :
-                            *hand[i].type == tt::WeaponType::Cannon ? "CANNON" : "S-CANNON";
+        const char* label = card.label;
         DrawRectangleRec({slot.x + 3, slot.y + slot.height - 23, slot.width - 6, 20}, kShadow);
         const int label_size = 12;
         DrawText(label, (int)(slot.x + (slot.width - MeasureText(label, label_size)) / 2),
@@ -73,8 +73,8 @@ void Deck::Draw(const Hand& hand, int dragging, tt::ElixirPoints available, bool
 }
 
 void Deck::DrawDragged(tt::WeaponType type, Vector2 mouse) const {
-    if (type == tt::WeaponType::Infantry) {
-        DrawSquadIcon(mouse, tt::Side::White, 0.6f);
+    if (!tt::IsEmplacement(type)) {
+        DrawFieldCardIcon(type, mouse, tt::Side::White, 0.6f);
         return;
     }
     const Rectangle frame = sprites_.weapon(type).frames[0];

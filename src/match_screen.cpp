@@ -122,7 +122,12 @@ void MatchScreen::Update(double now_s, tt::Link& link) {
 void MatchScreen::Draw() const {
     const bool setup = view_.phase() == tt::MatchView::Phase::Setup;
     BeginMode2D(camera_);
-    DrawBoard(view_.grid(), view_.side(), setup || drag_slot_ >= 0);
+    const bool aiming_signal = drag_slot_ >= 0 && view_.hand()[drag_slot_].type == tt::WeaponType::SignalJam;
+    DrawBoard(view_.grid(), view_.side(), setup || drag_slot_ >= 0, aiming_signal);
+    for (const auto& signal : view_.signals()) {
+        const Color color = signal.side == view_.side() ? Color{150, 210, 255, 255} : Color{255, 145, 105, 255};
+        DrawSignalZone(ToRay(tt::CellCenter(signal.col, signal.row)), color, 1.0f - (float)signal.ticks_left / tt::kSignalDelay);
+    }
     for (const auto& base : view_.bases()) DrawHeadquarters(base, view_.side());
     for (const auto& fallen : fallen_) {
         DrawInfantry(fallen.unit, fallen.position, fallen.aim, view_.side(), view_.playback(),
@@ -196,6 +201,10 @@ void MatchScreen::DrawSupplies() const {
 
     DrawCrate({16, kSuppliesY + 8.0f, 22, 16}, kKhaki);
     DrawText(TextFormat("%s  %d / %d", setup ? "SETUP ALLOWANCE" : "SUPPLIES", whole, capacity), 46, kSuppliesY + 8, 18, kInk);
+    if (!setup && !Over()) {
+        const char* next = TextFormat("NEXT  %s", tt::Card(view_.next_card()).label);
+        DrawText(next, 290 - MeasureText(next, 13) / 2, kSuppliesY + 11, 13, kKhaki);
+    }
     const bool doubled = view_.DoubleElixir();
     const char* status = setup ? "NO RESUPPLY" : Over() || view_.phase() != tt::MatchView::Phase::Running ? "STANDBY" :
                          doubled ? "RESUPPLY x2" : points == tt::kMaxElixirPoints ? "DEPOT FULL" : "RESUPPLY";

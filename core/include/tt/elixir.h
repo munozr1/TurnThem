@@ -1,7 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
-#include "tt/types.h"
+#include "tt/cards.h"
 
 // Elixir pays for cards. It's counted in points: one point per tick at normal
 // speed, so 1 elixir = kElixirTicks points = 2.8 s. Integers only, so the
@@ -19,7 +19,7 @@ constexpr ElixirPoints ElixirToPoints(int elixir) { return elixir * kElixirTicks
 constexpr ElixirPoints kMaxElixirPoints = ElixirToPoints(kMaxElixir);
 constexpr ElixirPoints kStartElixirPoints = ElixirToPoints(kStartElixir);
 
-constexpr int CardCost(WeaponType) { return 3; }
+constexpr int CardCost(WeaponType type) { return Card(type).supplies; }
 constexpr ElixirPoints CardCostPoints(WeaponType type) { return ElixirToPoints(CardCost(type)); }
 
 // points gained on `tick`: nothing outside play (countdown, after the end),

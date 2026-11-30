@@ -62,6 +62,7 @@ public:
     const std::vector<WeaponState>& weapons() const { return weapons_; }
     const std::array<HeadquartersState, 2>& bases() const { return bases_; }
     const std::vector<InfantryState>& infantry() const { return infantry_; }
+    const std::vector<SignalOrder>& signals() const { return signals_; }
     Vec2 InfantryPos(const InfantryState& soldier) const;
     const std::vector<ViewProjectile>& projectiles() const { return projectiles_; }
     Vec2 ProjectilePos(const ViewProjectile& p) const;
@@ -73,6 +74,7 @@ public:
     // The active phase's allowance, minus pending deployments in that phase.
     ElixirPoints AvailableElixir() const;
     bool CanAfford(WeaponType type) const { return AvailableElixir() >= CardCostPoints(type); }
+    WeaponType next_card() const { return next_card_; }
     bool DoubleElixir() const;
     double playback() const { return clock_.playback(); }
     float SecondsLeft() const;
@@ -99,6 +101,7 @@ private:
     std::vector<WeaponState> weapons_;
     std::array<HeadquartersState, 2> bases_ = MakeHeadquarters();
     std::vector<InfantryState> infantry_;
+    std::vector<SignalOrder> signals_;
     std::unordered_map<uint32_t, Vec2> previous_infantry_;
     std::vector<ViewProjectile> projectiles_;
     std::vector<Ghost> ghosts_;
@@ -110,6 +113,7 @@ private:
     std::optional<MsgMatchEnd> result_;
     std::optional<PlaceError> rejection_;
     int64_t applied_tick_ = -1;
+    WeaponType next_card_ = WeaponType::DrumTeam;
     uint32_t next_req_id_ = 1;
     int checksum_mismatches_ = 0;
     int checksums_verified_ = 0;

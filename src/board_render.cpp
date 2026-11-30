@@ -11,7 +11,7 @@ const Color kEnemyTint = {255, 115, 115, 255};
 
 // One compact top-down rifleman, shared by the field, card and squad preview.
 // Local y points toward the aim; the feet alternate only while marching.
-void DrawTrooper(Vector2 center, Vector2 direction, float stride, Color team,
+void DrawTrooper(tt::WeaponType type, Vector2 center, Vector2 direction, float stride, Color team,
                  float opacity, bool firing, bool fallen) {
     const float length = hypotf(direction.x, direction.y);
     if (length > 0.01f) { direction.x /= length; direction.y /= length; }
@@ -22,6 +22,21 @@ void DrawTrooper(Vector2 center, Vector2 direction, float stride, Color team,
                        center.y + direction.x * x + direction.y * y};
     };
     const auto ink = [&](Color color) { return Fade(color, opacity); };
+    if (type == tt::WeaponType::BreachRig) {
+        // Two treads flank an industrial chassis and a wide ochre front blade.
+        for (int x : {-8, 8}) {
+            DrawLineEx(point(x, -10), point(x, 9), 5, ink({38, 43, 39, 255}));
+            for (int y = -8; y <= 8; y += 4)
+                DrawLineEx(point(x - 2, y + stride * 0.5f), point(x + 2, y + stride * 0.5f), 1, ink({130, 133, 113, 255}));
+        }
+        DrawLineEx(point(0, -9), point(0, 9), 13, ink({132, 124, 82, 255}));
+        DrawLineEx(point(0, -6), point(0, 1), 9, ink({73, 82, 64, 255}));
+        const float blade = firing ? 16.0f : 12.0f;
+        DrawLineEx(point(0, 6), point(0, blade), 5, ink({176, 166, 125, 255}));
+        DrawLineEx(point(-10, blade), point(10, blade), 4, ink({209, 163, 74, 255}));
+        DrawLineEx(point(-4, -5), point(4, -5), 2, ink(team));
+        return;
+    }
     DrawEllipse((int)center.x + 1, (int)center.y + 4, 8, 5, ink({23, 27, 23, 100}));
     DrawLineEx(point(-3, -3), point(-3, -10 + stride), 4, ink({45, 48, 38, 255}));
     DrawLineEx(point(3, -3), point(3, -10 - stride), 4, ink({45, 48, 38, 255}));
@@ -36,6 +51,17 @@ void DrawTrooper(Vector2 center, Vector2 direction, float stride, Color team,
     DrawCircleV(point(0, 4), 5.5f, ink({31, 38, 28, 255}));
     DrawCircleV(point(0, 5), 4.5f, ink({108, 119, 72, 255}));
     DrawLineEx(point(-4, 7), point(4, 7), 2, ink({149, 155, 103, 255}));
+    if (type == tt::WeaponType::DrumTeam) {
+        DrawCircleV(point(6, 6), 5, ink({58, 64, 55, 255}));
+        DrawCircleV(point(6, 6), 3, ink({186, 145, 67, 255}));
+    } else if (type == tt::WeaponType::RelayPair) {
+        DrawLineEx(point(-4, -4), point(-8, -16), 1.7f, ink({219, 202, 153, 255}));
+        DrawLineEx(point(-4, 5), point(4, 5), 3, ink({184, 134, 72, 255}));
+    } else if (type == tt::WeaponType::AxleGuard) {
+        DrawLineEx(point(6, -6), point(6, 15), 5, ink({61, 72, 66, 255}));
+        DrawLineEx(point(4, 10), point(8, 10), 3, ink({186, 190, 159, 255}));
+        DrawLineEx(point(-5, -5), point(-5, 1), 4, ink({145, 121, 85, 255}));
+    }
     DrawCircleV(point(0, -4), 2.2f, ink(team));
     if (firing && !fallen) {
         DrawLineEx(point(5, 16), point(5, 23), 3, ink({247, 192, 84, 230}));
@@ -48,7 +74,7 @@ void DrawTrooper(Vector2 center, Vector2 direction, float stride, Color team,
 GameSprites::GameSprites(Atlas& atlas) : atlas_(atlas) {
     for (int i = 0; i < (int)tt::WeaponType::Count; i++) {
         // Infantry is drawn from geometry, so it needs no synthetic atlas entry.
-        if ((tt::WeaponType)i == tt::WeaponType::Infantry) continue;
+        if (!tt::IsEmplacement((tt::WeaponType)i)) continue;
         const CardData card = atlas.GetCard(CardNameFor((tt::WeaponType)i));
         WeaponSprites& sprites = weapons_[i];
         for (int f = 0; f < tt::kAnimFrames && f < (int)card.animation_frames.size(); f++) {
@@ -65,12 +91,12 @@ const char* CardNameFor(tt::WeaponType type) {
         case tt::WeaponType::Cannon: return "cannon";
         case tt::WeaponType::SCannon: return "scannon";
         case tt::WeaponType::Infantry: return "infantry";
-        case tt::WeaponType::Count: break;
+        default: break;
     }
     return "cannon";
 }
 
-void DrawBoard(const tt::Grid& grid, tt::Side viewer, bool deployment) {
+void DrawBoard(const tt::Grid& grid, tt::Side viewer, bool deployment, bool full_field) {
     (void)grid;
     DrawRectangle(0, 0, tt::kBoardW, tt::kBoardH, Color{92, 98, 69, 255});
     for (int row = 0; row < tt::kRows; row++) {
@@ -90,9 +116,10 @@ void DrawBoard(const tt::Grid& grid, tt::Side viewer, bool deployment) {
     DrawRectangle(0, (int)mid - 14, tt::kBoardW, 28, Color{130, 119, 86, 110});
     for (int x = 8; x < tt::kBoardW; x += 26) DrawLine(x, (int)mid, x + 12, (int)mid, Color{186, 174, 121, 180});
     if (deployment) {
-        const int y = viewer == tt::Side::White ? (int)mid : 0;
-        DrawRectangle(0, y, tt::kBoardW, (int)mid, Color{105, 165, 190, 22});
-        DrawRectangleLinesEx({2, (float)y + 2, tt::kBoardW - 4.0f, mid - 4}, 2, Color{133, 190, 210, 150});
+        const int y = !full_field && viewer == tt::Side::White ? (int)mid : 0;
+        const float height = full_field ? tt::kBoardH : mid;
+        DrawRectangle(0, y, tt::kBoardW, (int)height, Color{105, 165, 190, 22});
+        DrawRectangleLinesEx({2, (float)y + 2, tt::kBoardW - 4.0f, height - 4}, 2, Color{133, 190, 210, 150});
     }
     DrawRectangleLinesEx({1, 1, tt::kBoardW - 2.0f, tt::kBoardH - 2.0f}, 3, Color{46, 52, 40, 255});
 }
@@ -132,15 +159,44 @@ void DrawInfantry(const tt::InfantryState& unit, tt::Vec2 position, tt::Vec2 aim
                   tt::Side viewer, double tick, float opacity, bool fallen) {
     const bool walking = unit.phase == tt::InfantryPhase::Advancing && !fallen;
     const float stride = walking ? sinf((float)tick * 0.3f + unit.id * 2.0f) * 2 : 0;
-    const bool firing = unit.phase == tt::InfantryPhase::Attacking && unit.cooldown > tt::kInfantryAttackTicks - 4;
-    DrawTrooper(ToRay(position), {aim.x - position.x, aim.y - position.y}, stride,
+    const bool firing = !unit.jam_ticks && unit.phase == tt::InfantryPhase::Attacking && unit.cooldown > tt::Card(unit.type).attack_ticks - 4;
+    DrawTrooper(unit.type, ToRay(position), {aim.x - position.x, aim.y - position.y}, stride,
                 unit.side == viewer ? kFriendlyTint : kEnemyTint, opacity, firing, fallen);
+    if (unit.jam_ticks && !fallen) {
+        const Vector2 p = ToRay(position);
+        DrawLineEx({p.x - 5, p.y - 13}, {p.x + 5, p.y - 7}, 2, {242, 190, 83, 255});
+        DrawLineEx({p.x - 5, p.y - 7}, {p.x + 5, p.y - 13}, 2, {242, 190, 83, 255});
+    }
+    if (firing && !fallen && unit.type == tt::WeaponType::DrumTeam) {
+        const float progress = (tt::Card(unit.type).attack_ticks - unit.cooldown + 1) / 4.0f;
+        DrawCircleLinesV(ToRay(aim), tt::Card(unit.type).splash_radius * progress,
+                         Fade({228, 185, 108, 255}, 0.85f - progress * 0.45f));
+    }
 }
 
-void DrawSquadIcon(Vector2 center, tt::Side side, float opacity) {
+void DrawSignalZone(Vector2 center, Color color, float progress) {
+    DrawCircleV(center, tt::kSignalRadius, Fade(color, 0.12f));
+    DrawCircleLinesV(center, tt::kSignalRadius, color);
+    DrawRing(center, 7 + progress * 55, 9 + progress * 55, 0, 360, 48, Fade(color, 0.72f));
+    DrawLineEx({center.x - 6, center.y}, {center.x + 6, center.y}, 2, color);
+    DrawLineEx({center.x, center.y - 6}, {center.x, center.y + 6}, 2, color);
+}
+
+void DrawFieldCardIcon(tt::WeaponType type, Vector2 center, tt::Side side, float opacity) {
     const Vector2 forward = {0, side == tt::Side::White ? -1.0f : 1.0f};
-    for (int i = -1; i <= 1; i++) {
-        DrawTrooper({center.x + i * 13.0f, center.y}, forward, 0, kFriendlyTint, opacity, false, false);
+    if (type == tt::WeaponType::SignalJam) {
+        const Color metal = Fade({192, 174, 118, 255}, opacity);
+        DrawRectangleRounded({center.x - 9, center.y - 8, 18, 20}, 0.2f, 3, Fade({56, 65, 52, 255}, opacity));
+        DrawLineEx({center.x - 6, center.y - 7}, {center.x - 6, center.y - 19}, 2, metal);
+        for (int r : {6, 11, 16})
+            DrawRing({center.x + 3, center.y - 7}, r, r + 1.5f, 275, 340, 12, metal);
+        DrawLineEx({center.x - 5, center.y + 4}, {center.x + 5, center.y + 4}, 2, metal);
+        return;
+    }
+    const int count = tt::Card(type).members;
+    for (int i = 0; i < count; i++) {
+        const float x = center.x + (i - (count - 1) * 0.5f) * 16;
+        DrawTrooper(type, {x, center.y}, forward, 0, kFriendlyTint, opacity, false, false);
     }
 }
 
@@ -188,10 +244,14 @@ void DrawWeapon(const GameSprites& sprites, const tt::WeaponState& weapon, tt::S
 }
 
 void DrawGhost(const GameSprites& sprites, const tt::Ghost& ghost, tt::Side side) {
-    if (ghost.type == tt::WeaponType::Infantry) {
+    if (ghost.type == tt::WeaponType::SignalJam) {
+        DrawSignalZone(ToRay(tt::CellCenter(ghost.col, ghost.row)), kFriendlyTint, 0);
+        return;
+    }
+    if (tt::IsMobile(ghost.type)) {
         const Vector2 direction = {0, side == tt::Side::White ? -1.0f : 1.0f};
-        for (const auto& pos : tt::SquadPositions(side, ghost.col, ghost.row))
-            DrawTrooper(ToRay(pos), direction, 0, kFriendlyTint, 0.55f, false, false);
+        for (const auto& pos : tt::SquadPositions(side, ghost.col, ghost.row, ghost.type))
+            DrawTrooper(ghost.type, ToRay(pos), direction, 0, kFriendlyTint, 0.55f, false, false);
         return;
     }
     const Rectangle frame = sprites.weapon(ghost.type).frames[0];
@@ -215,7 +275,7 @@ void DrawWeaponHealth(const tt::WeaponState& weapon, tt::Side viewer, Vector2 ce
 }
 
 void DrawInfantryHealth(const tt::InfantryState& unit, tt::Side viewer, Vector2 center) {
-    const float health = std::clamp(unit.health / (float)tt::kInfantryMaxHealth, 0.0f, 1.0f);
+    const float health = std::clamp(unit.health / (float)tt::Card(unit.type).health, 0.0f, 1.0f);
     const Rectangle bar = {center.x - 7, center.y - 17, 14, 3};
     DrawRectangleRec(bar, Color{24, 29, 25, 235});
     DrawRectangleRec({bar.x, bar.y, bar.width * health, bar.height}, unit.side == viewer ? kFriendlyTint : kEnemyTint);

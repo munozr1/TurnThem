@@ -27,19 +27,19 @@ bool SegmentCircle(Vec2 from, Vec2 to, Vec2 center, float radius, float& t) {
     return t >= 0 && t <= 1;
 }
 
-bool CanStand(const Grid& grid, Vec2 pos) {
-    if (pos.x < kInfantryRadius || pos.x > kBoardW - kInfantryRadius ||
-        pos.y < kInfantryRadius || pos.y > kBoardH - kInfantryRadius) return false;
+bool CanStand(const Grid& grid, Vec2 pos, float radius) {
+    if (pos.x < radius || pos.x > kBoardW - radius ||
+        pos.y < radius || pos.y > kBoardH - radius) return false;
     for (int row = 0; row < kRows; row++) {
         for (int col = 0; col < kCols; col++) {
             if (!grid.at(col, row).occupied) continue;
             const float dx = pos.x - std::clamp(pos.x, (float)col * kCell, (float)(col + 1) * kCell);
             const float dy = pos.y - std::clamp(pos.y, (float)row * kCell, (float)(row + 1) * kCell);
-            if (dx * dx + dy * dy < kInfantryRadius * kInfantryRadius) return false;
+            if (dx * dx + dy * dy < radius * radius) return false;
         }
     }
     for (Side side : {Side::White, Side::Black}) {
-        const float r = kBaseRadius + kInfantryRadius;
+        const float r = kBaseRadius + radius;
         if (DistanceSquared(pos, BaseCenter(side)) < r * r) return false;
     }
     return true;
@@ -72,9 +72,10 @@ bool NextWaypoint(const Grid& grid, const InfantryState& soldier, Vec2 target,
         }
         return false;
     };
+    const float range = Card(soldier.type).range;
     while (read < count) {
         const int cell = queue[read++], c = cell % kCols, r = cell / kCols;
-        if (!held(c, r) && DistanceSquared(CellCenter(c, r), target) <= kInfantryRange * kInfantryRange) {
+        if (!held(c, r) && DistanceSquared(CellCenter(c, r), target) <= range * range) {
             goal = cell;
             break;
         }
@@ -101,16 +102,17 @@ void AdvanceInfantry(InfantryState& soldier, Vec2 waypoint, const Grid& grid,
                      const std::vector<InfantryState>& infantry) {
     Vec2 move{waypoint.x - soldier.pos.x, waypoint.y - soldier.pos.y};
     const float length = std::hypot(move.x, move.y);
-    const float step = kInfantrySpeed * kDt;
+    const float step = Card(soldier.type).speed * kDt;
     if (length > step) { move.x *= step / length; move.y *= step / length; }
     Vec2 next{soldier.pos.x + move.x, soldier.pos.y + move.y};
+    const float radius = BodyRadius(soldier.type);
     // Local separation preserves formation readability without moving others.
     for (int pass = 0; pass < 2; pass++) {
         for (const auto& other : infantry) {
             if (other.id == soldier.id || other.health == 0) continue;
             Vec2 apart{next.x - other.pos.x, next.y - other.pos.y};
             float distance = std::hypot(apart.x, apart.y);
-            const float separation = 2.0f * kInfantryRadius;
+            const float separation = radius + BodyRadius(other.type);
             if (distance >= separation) continue;
             if (distance < 0.001f) { apart = {soldier.id < other.id ? -1.0f : 1.0f, 0}; distance = 1; }
             const float push = std::min(step, separation - distance);
@@ -118,9 +120,9 @@ void AdvanceInfantry(InfantryState& soldier, Vec2 waypoint, const Grid& grid,
             next.y += apart.y * push / distance;
         }
     }
-    if (CanStand(grid, next)) soldier.pos = next;
-    else if (CanStand(grid, {next.x, soldier.pos.y})) soldier.pos.x = next.x;
-    else if (CanStand(grid, {soldier.pos.x, next.y})) soldier.pos.y = next.y;
+    if (CanStand(grid, next, radius)) soldier.pos = next;
+    else if (CanStand(grid, {next.x, soldier.pos.y}, radius)) soldier.pos.x = next.x;
+    else if (CanStand(grid, {soldier.pos.x, next.y}, radius)) soldier.pos.y = next.y;
 }
 
 } // namespace
@@ -130,16 +132,15 @@ bool OutOfBounds(Vec2 p) {
            p.y < -kOutOfBoundsMargin || p.y > kBoardH + kOutOfBoundsMargin;
 }
 
-Match::Match(const MatchConfig& config) : config_(config), grid_(Grid::Initial()), rng_(config.seed) {
+Match::Match(const MatchConfig& config) : config_(config), grid_(Grid::Initial()) {
     config_.start_elixir = std::clamp(config.start_elixir, ElixirPoints{0}, kMaxElixirPoints);
     config_.setup_elixir = std::clamp(config.setup_elixir, ElixirPoints{0}, kMaxElixirPoints);
     elixir_ = {config_.start_elixir, config_.start_elixir};
     setup_elixir_ = {config_.setup_elixir, config_.setup_elixir};
-    for (Hand& hand : hands_) hand = {WeaponType::Cannon, WeaponType::SCannon, WeaponType::Infantry, DrawCard(true)};
-}
-
-WeaponType Match::DrawCard(bool setup) {
-    return (WeaponType)(rng_() % (setup ? 2u : (uint64_t)WeaponType::Count));
+    for (Hand& hand : hands_)
+        hand = {WeaponType::Cannon, WeaponType::SCannon, WeaponType::Infantry, WeaponType::BreachRig};
+    for (auto& reserve : reserves_)
+        reserve = {WeaponType::DrumTeam, WeaponType::RelayPair, WeaponType::AxleGuard, WeaponType::SignalJam};
 }
 
 void Match::SubmitPlace(Side side, uint32_t req_id, uint8_t slot, uint8_t col, uint8_t row,
@@ -156,12 +157,10 @@ PlaceError Match::CheckPlace(const PendingPlace& place) const {
     if (place.setup != setup) return PlaceError::NotRunning;
     if (place.slot >= kHandSize) return PlaceError::BadSlot;
     if (hand(place.side)[place.slot] != place.expected) return PlaceError::HandMismatch;
-    if (setup && place.expected == WeaponType::Infantry) return PlaceError::SetupArtilleryOnly;
+    if (setup && !IsEmplacement(place.expected)) return PlaceError::SetupArtilleryOnly;
     const int64_t last = last_place_tick_[(int)place.side];
     if (last >= 0 && (int64_t)tick_ - last < (int64_t)config_.place_cooldown_ticks) return PlaceError::RateLimited;
-    const PlaceError err = place.expected == WeaponType::Infantry
-        ? ValidateInfantryPlacement(grid_, place.side, place.col, place.row, infantry_)
-        : ValidateArtilleryPlacement(grid_, place.side, place.col, place.row, infantry_);
+    const PlaceError err = ValidateCardPlacement(grid_, place.side, place.col, place.row, infantry_, place.expected);
     if (err != PlaceError::Ok) return err;
     const ElixirPoints available = setup ? setup_elixir(place.side) : elixir(place.side);
     if (available < CardCostPoints(place.expected)) return PlaceError::NotEnoughElixir;
@@ -172,6 +171,19 @@ void Match::End(EndReason reason, Winner winner, std::vector<Event>& events) {
     ended_ = true;
     pending_.clear();
     events.push_back(EvMatchEnded{reason, winner, bases_[0].health, bases_[1].health});
+}
+
+void Match::StepSignals() {
+    for (auto& signal : signals_) {
+        if (--signal.ticks_left > 0) continue;
+        const Vec2 center = CellCenter(signal.col, signal.row);
+        for (auto& unit : infantry_) {
+            if (unit.side != signal.side && DistanceSquared(unit.pos, center) <= kSignalRadius * kSignalRadius)
+                unit.jam_ticks = kJamDuration;
+        }
+    }
+    signals_.erase(std::remove_if(signals_.begin(), signals_.end(),
+                   [](const SignalOrder& s) { return s.ticks_left == 0; }), signals_.end());
 }
 
 void Match::StepInfantry(std::vector<Event>& events) {
@@ -200,6 +212,10 @@ void Match::StepInfantry(std::vector<Event>& events) {
     };
     for (auto& soldier : infantry_) {
         if (soldier.health == 0) continue;
+        const bool jammed = soldier.jam_ticks > 0;
+        if (jammed) --soldier.jam_ticks;
+        const CardSpec& spec = Card(soldier.type);
+        const float range = spec.range;
         if (soldier.cooldown > 0) soldier.cooldown--;
         Vec2 target{};
         bool valid = target_position(soldier, target);
@@ -208,7 +224,7 @@ void Match::StepInfantry(std::vector<Event>& events) {
         // HQ is the march objective until a local enemy is encountered. An
         // engaged soldier/gun stays targeted until dead or beyond pursuit range.
         if (!valid || (soldier.target_kind == CombatTargetKind::Headquarters &&
-                        DistanceSquared(soldier.pos, target) > kInfantryRange * kInfantryRange)) {
+                        DistanceSquared(soldier.pos, target) > range * range)) {
             float nearest = kInfantryAcquireRange * kInfantryAcquireRange;
             CombatTargetKind kind = CombatTargetKind::None;
             uint32_t id = std::numeric_limits<uint32_t>::max();
@@ -222,7 +238,7 @@ void Match::StepInfantry(std::vector<Event>& events) {
                 if (weapon.side != soldier.side && weapon.health > 0)
                     consider(CombatTargetKind::Weapon, weapon.id, CellCenter(weapon.col, weapon.row));
             for (const auto& other : infantry_)
-                if (other.side != soldier.side && other.health > 0)
+                if (soldier.type != WeaponType::BreachRig && other.side != soldier.side && other.health > 0)
                     consider(CombatTargetKind::Infantry, other.id, other.pos);
             if (kind == CombatTargetKind::None) {
                 const auto& base = bases_[(int)Opponent(soldier.side)];
@@ -231,7 +247,7 @@ void Match::StepInfantry(std::vector<Event>& events) {
             soldier.target_kind = kind;
             soldier.target_id = id;
         }
-        if (DistanceSquared(soldier.pos, target) > kInfantryRange * kInfantryRange) {
+        if (DistanceSquared(soldier.pos, target) > range * range) {
             soldier.phase = InfantryPhase::Advancing;
             Vec2 waypoint;
             if (NextWaypoint(grid_, soldier, target, infantry_, waypoint)) AdvanceInfantry(soldier, waypoint, grid_, infantry_);
@@ -239,20 +255,31 @@ void Match::StepInfantry(std::vector<Event>& events) {
             continue;
         }
         soldier.phase = InfantryPhase::Attacking;
-        if (soldier.cooldown != 0) continue;
-        soldier.cooldown = kInfantryAttackTicks;
+        if (jammed || soldier.cooldown != 0) continue;
+        soldier.cooldown = spec.attack_ticks;
         if (soldier.target_kind == CombatTargetKind::Weapon) {
             auto weapon = std::find_if(weapons_.begin(), weapons_.end(), [&](const WeaponState& w) { return w.id == soldier.target_id; });
             if (weapon == weapons_.end()) continue;
-            weapon->health = (uint16_t)std::max(0, (int)weapon->health - kInfantryDamage);
+            weapon->health = (uint16_t)std::max(0, (int)weapon->health - spec.damage);
             events.push_back(EvWeaponHit{0, weapon->id, weapon->health, target});
             if (weapon->health == 0) { grid_.RemoveWeapon(weapon->col, weapon->row); weapons_.erase(weapon); }
         } else if (soldier.target_kind == CombatTargetKind::Infantry) {
             auto other = std::find_if(infantry_.begin(), infantry_.end(), [&](const InfantryState& u) { return u.id == soldier.target_id; });
-            if (other != infantry_.end()) other->health = (uint16_t)std::max(0, (int)other->health - kInfantryDamage);
+            if (other == infantry_.end()) continue;
+            const int damage = soldier.type == WeaponType::AxleGuard && other->type == WeaponType::BreachRig
+                ? kAxleArmorDamage : spec.damage;
+            other->health = (uint16_t)std::max(0, (int)other->health - damage);
         } else if (soldier.target_kind == CombatTargetKind::Headquarters) {
             auto& base = bases_[(int)Opponent(soldier.side)];
-            base.health = (uint16_t)std::max(0, (int)base.health - kInfantryDamage);
+            base.health = (uint16_t)std::max(0, (int)base.health - spec.damage);
+        }
+        if (spec.splash_radius > 0) {
+            for (auto& unit : infantry_) {
+                if (unit.side == soldier.side || !unit.health ||
+                    (soldier.target_kind == CombatTargetKind::Infantry && unit.id == soldier.target_id)) continue;
+                if (DistanceSquared(unit.pos, target) <= spec.splash_radius * spec.splash_radius)
+                    unit.health = (uint16_t)std::max(0, (int)unit.health - spec.damage);
+            }
         }
     }
     // A later soldier may kill a target an earlier soldier used this tick.
@@ -288,33 +315,43 @@ void Match::Step(std::vector<Event>& events) {
         uint32_t deployment_id = 0;
         if (err == PlaceError::Ok) {
             deployment_id = next_weapon_id_++;
-            if (place.expected == WeaponType::Infantry) {
-                for (Vec2 pos : SquadPositions(place.side, place.col, place.row)) {
+            if (place.expected == WeaponType::SignalJam) {
+                signals_.push_back({place.side, place.col, place.row, kSignalDelay + 1});
+            } else if (IsMobile(place.expected)) {
+                for (Vec2 pos : SquadPositions(place.side, place.col, place.row, place.expected)) {
                     InfantryState soldier;
                     soldier.id = next_weapon_id_++;
                     soldier.side = place.side;
+                    soldier.type = place.expected;
+                    soldier.health = Card(soldier.type).health;
                     soldier.pos = pos;
                     infantry_.push_back(soldier);
                 }
-                events.push_back(EvSquadPlaced{deployment_id, place.side, place.col, place.row});
             } else {
                 grid_.MarkWeapon(place.col, place.row);
                 weapons_.push_back(MakeWeapon(deployment_id, place.expected, place.side, place.col, place.row, std::max(tick_, start_tick())));
                 events.push_back(EvWeaponPlaced{deployment_id, place.expected, place.side, place.col, place.row});
             }
+            if (!IsEmplacement(place.expected))
+                events.push_back(EvFieldDeployed{deployment_id, place.side, place.col, place.row, place.expected});
             last_place_tick_[(int)place.side] = tick_;
             (place.setup ? setup_elixir_ : elixir_)[(int)place.side] -= CardCostPoints(place.expected);
         }
         events.push_back(EvPlaceResult{place.side, place.req_id, err, deployment_id});
         if (err == PlaceError::Ok) {
             WeaponType& card = hands_[(int)place.side][place.slot];
-            card = DrawCard(place.setup);
-            events.push_back(EvHandSlot{place.side, place.slot, card});
+            if (!place.setup) {
+                auto& reserve = reserves_[(int)place.side];
+                card = reserve.front();
+                std::rotate(reserve.begin(), reserve.begin() + 1, reserve.end());
+                reserve.back() = place.expected;
+            }
+            events.push_back(EvHandSlot{place.side, place.slot, card, next_card(place.side)});
         }
     }
     pending_.clear();
     if (tick_ < start_tick()) {
-        events.push_back(EvBattleState{bases_, infantry_});
+        events.push_back(EvBattleState{bases_, infantry_, signals_});
         tick_++;
         return;
     }
@@ -342,7 +379,7 @@ void Match::Step(std::vector<Event>& events) {
         };
         for (const auto& soldier : infantry_)
             if (soldier.side != p.side && soldier.health > 0)
-                check_circle(CombatTargetKind::Infantry, soldier.id, soldier.pos, kInfantryRadius);
+                check_circle(CombatTargetKind::Infantry, soldier.id, soldier.pos, BodyRadius(soldier.type));
         for (const auto& base : bases_)
             if (base.side != p.side && base.health > 0)
                 check_circle(CombatTargetKind::Headquarters, base.id, base.pos, kBaseRadius);
@@ -359,7 +396,7 @@ void Match::Step(std::vector<Event>& events) {
                     soldier->health = (uint16_t)std::max(0, (int)soldier->health - kProjectileDamage);
                 } else {
                     auto& base = bases_[(int)Opponent(p.side)];
-                    base.health = (uint16_t)std::max(0, (int)base.health - kProjectileDamage);
+                    base.health = (uint16_t)std::max(0, (int)base.health - kShellHeadquartersDamage);
                 }
                 int col, row;
                 CellAt(point, col, row);
@@ -371,9 +408,10 @@ void Match::Step(std::vector<Event>& events) {
     }
     projectiles_.resize(keep);
     // 3. Infantry fights before surviving guns fire; dead entities never act.
+    StepSignals();
     StepInfantry(events);
     if (bases_[0].health == 0 || bases_[1].health == 0) {
-        events.push_back(EvBattleState{bases_, infantry_});
+        events.push_back(EvBattleState{bases_, infantry_, signals_});
         const Winner winner = bases_[0].health == 0 && bases_[1].health == 0 ? Winner::Draw
                             : bases_[0].health == 0 ? Winner::Black : Winner::White;
         End(EndReason::BaseDestroyed, winner, events);
@@ -389,7 +427,7 @@ void Match::Step(std::vector<Event>& events) {
             events.push_back(EvProjSpawned{p.id, p.weapon_id, p.pos, p.vel});
         }
     }
-    events.push_back(EvBattleState{bases_, infantry_});
+    events.push_back(EvBattleState{bases_, infantry_, signals_});
     tick_++;
 }
 
