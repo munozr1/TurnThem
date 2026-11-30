@@ -17,6 +17,7 @@ struct ViewProjectile {
     uint32_t spawn_tick;
     bool hit_known = false; // a buffered PROJ_HIT says where it stops
     Vec2 hit_point{};
+    float max_distance = 0; // zero means unlimited
 };
 
 // a placement we've asked for but haven't seen played back yet
@@ -29,6 +30,9 @@ struct Ghost {
     bool setup = false;
 };
 
+struct TacticGhost { uint32_t req_id; TacticType type; uint8_t col, row; };
+struct ViewCombatFx { EvCombatFx effect; uint32_t tick; };
+
 struct HandSlotView {
     std::optional<WeaponType> type;
     bool pending = false; // spent on a request the server hasn't answered yet
@@ -36,8 +40,8 @@ struct HandSlotView {
 
 // The client's copy of a match: server messages played back `delay` ticks
 // behind the server. Tiles only change when a server event is played back;
-// weapon animation is re-run locally from the same state machine as the server
-// (cosmetic only), and projectiles move analytically from their spawn.
+// weapons and control arrive in authoritative snapshots; projectiles move
+// analytically from their spawn.
 // No rendering here, so the game client and the headless bot share it.
 class MatchView {
 public:
@@ -55,6 +59,20 @@ public:
     // checks locally, records a ghost and marks the slot pending; returns the request to send
     std::optional<MsgPlaceRequest> RequestPlace(uint8_t slot, int col, int row);
 
+    TrenchReleaseError CheckTrenchRelease(uint32_t soldier_id, uint32_t trench_id) const;
+    std::optional<MsgTrenchReleaseRequest> RequestTrenchRelease(uint32_t soldier_id, uint32_t trench_id);
+    bool TrenchReleasePending(uint32_t soldier_id) const;
+    std::optional<TrenchReleaseError> TakeTrenchReleaseRejection();
+
+    TacticError CheckTactic(TacticType type, int col, int row) const;
+    std::optional<MsgTacticRequest> RequestTactic(TacticType type, int col, int row);
+    bool TacticPending(TacticType type) const;
+    float TacticCooldownLeft(TacticType type) const;
+    std::optional<TacticError> TakeTacticRejection();
+    const TacticsState& tactics() const { return tactics_; }
+    const std::vector<TacticGhost>& tactic_ghosts() const { return tactic_ghosts_; }
+    const std::vector<ViewCombatFx>& combat_fx() const { return combat_fx_; }
+
     Phase phase() const;
     Side side() const { return side_; }
     uint32_t match_id() const { return match_id_; }
@@ -62,6 +80,7 @@ public:
     const std::vector<WeaponState>& weapons() const { return weapons_; }
     const std::array<HeadquartersState, 2>& bases() const { return bases_; }
     const std::vector<InfantryState>& infantry() const { return infantry_; }
+    const std::vector<TrenchState>& trenches() const { return trenches_; }
     Vec2 InfantryPos(const InfantryState& soldier) const;
     const std::vector<ViewProjectile>& projectiles() const { return projectiles_; }
     Vec2 ProjectilePos(const ViewProjectile& p) const;
@@ -99,6 +118,13 @@ private:
     std::vector<WeaponState> weapons_;
     std::array<HeadquartersState, 2> bases_ = MakeHeadquarters();
     std::vector<InfantryState> infantry_;
+    std::vector<TrenchState> trenches_;
+    TacticsState tactics_;
+    std::vector<TacticGhost> tactic_ghosts_;
+    std::vector<ViewCombatFx> combat_fx_;
+    std::optional<TacticError> tactic_rejection_;
+    std::vector<MsgTrenchReleaseRequest> pending_trench_releases_;
+    std::optional<TrenchReleaseError> trench_release_rejection_;
     std::unordered_map<uint32_t, Vec2> previous_infantry_;
     std::vector<ViewProjectile> projectiles_;
     std::vector<Ghost> ghosts_;

@@ -14,16 +14,20 @@ enum MsgType : uint8_t {
     kCancelFind = 0x02,
     kPlaceRequest = 0x03,
     kLeaveMatch = 0x04,
+    kTacticRequest = 0x05,
+    kTrenchReleaseRequest = 0x06,
     kQueued = 0x81,
     kMatchStart = 0x82,
     kTick = 0x83,
     kPlaceResult = 0x84,
     kHandSlot = 0x85,
     kMatchEnd = 0x86,
+    kTacticResult = 0x87,
+    kTrenchReleaseResult = 0x88,
 };
 
 enum EventType : uint8_t { kWeaponPlaced = 1, kProjSpawn = 2, kProjHit = 3, kWeaponHit = 4,
-                           kSquadPlaced = 5, kBattleState = 6 };
+                           kSquadPlaced = 5, kBattleState = 6, kTrenchPlaced = 7, kTacticUsed = 8, kSuppliesGranted = 9, kCombatFx = 10, kTrenchReleased = 11 };
 
 // readers that reject out-of-range enums and cells
 bool ReadSide(ByteReader& in, Side& side) {
@@ -55,6 +59,115 @@ bool ReadBoardPosition(ByteReader& in, Vec2& pos) {
     return ReadVec(in, pos) && pos.x >= 0 && pos.x <= kBoardW && pos.y >= 0 && pos.y <= kBoardH;
 }
 
+// Snapshot collections are bounded by battlefield capacity before allocation.
+constexpr size_t kMaxStateEntities = kCols * kRows;
+constexpr size_t kMaxServerMessageBytes = 64 * 1024;
+
+void WriteWeapon(ByteWriter& out, const WeaponState& weapon) {
+    out.u32(weapon.id);
+    out.u8((uint8_t)weapon.type);
+    out.u8((uint8_t)weapon.side);
+    out.u8(weapon.col); out.u8(weapon.row);
+    out.u32(weapon.placed_tick); out.u32(weapon.age);
+    out.u16(weapon.health);
+    out.u8(weapon.active ? 1 : 0);
+    out.u16((uint16_t)weapon.aim_deg); out.u16((uint16_t)weapon.angle_deg);
+    out.u8(weapon.burst_shots); out.u8(weapon.cooldown);
+    out.u8((uint8_t)(weapon.shot_age + 1)); out.u8(weapon.anim_frame);
+}
+
+bool ReadWeapon(ByteReader& in, WeaponState& weapon) {
+    weapon.id = in.u32();
+    if (!weapon.id || !ReadWeaponType(in, weapon.type) ||
+        (weapon.type != WeaponType::Cannon && weapon.type != WeaponType::SCannon) ||
+        !ReadSide(in, weapon.side) || !ReadCell(in, weapon.col, weapon.row)) return false;
+    weapon.placed_tick = in.u32(); weapon.age = in.u32();
+    weapon.health = in.u16();
+    const uint8_t active = in.u8();
+    weapon.active = active != 0;
+    weapon.aim_deg = in.u16(); weapon.angle_deg = in.u16();
+    weapon.burst_shots = in.u8(); weapon.cooldown = in.u8();
+    weapon.shot_age = (int)in.u8() - 1; weapon.anim_frame = in.u8();
+    return in.ok() && weapon.health > 0 && weapon.health <= kWeaponMaxHealth && active <= 1 &&
+           weapon.aim_deg < 360 && weapon.angle_deg < 360 && weapon.burst_shots < kSCannonBurstSize &&
+           weapon.cooldown <= kSCannonRecovery && weapon.shot_age <= 12 && weapon.anim_frame < kAnimFrames;
+}
+
+void WriteGrid(ByteWriter& out, const Grid& grid) {
+    for (int row = 0; row < kRows; row++) for (int col = 0; col < kCols; col++) {
+        const Tile& tile = grid.at(col, row);
+        out.u8((uint8_t)tile.side | (tile.occupied ? 2 : 0) | (tile.padding ? 4 : 0) |
+               (tile.contested ? 8 : 0) | (tile.supplied ? 16 : 0));
+        out.u8((uint8_t)tile.control | ((uint8_t)tile.challenger << 2));
+        out.u16(tile.capture_ticks);
+    }
+}
+
+bool ReadGrid(ByteReader& in, Grid& grid) {
+    for (int row = 0; row < kRows; row++) for (int col = 0; col < kCols; col++) {
+        Tile& tile = grid.at(col, row);
+        const uint8_t flags = in.u8(), owners = in.u8();
+        tile.capture_ticks = in.u16();
+        if (!in.ok() || flags > 31 || owners > 15 || (owners & 3) >= (uint8_t)ControlOwner::Count ||
+            (owners >> 2) >= (uint8_t)ControlOwner::Count || tile.capture_ticks > kCaptureTicks) return false;
+        tile.side = (Side)(flags & 1);
+        tile.occupied = flags & 2; tile.padding = flags & 4;
+        tile.contested = flags & 8; tile.supplied = flags & 16;
+        tile.control = (ControlOwner)(owners & 3); tile.challenger = (ControlOwner)(owners >> 2);
+    }
+    return true;
+}
+
+bool ReadTacticType(ByteReader& in, TacticType& type) {
+    const uint8_t value = in.u8();
+    type = (TacticType)value;
+    return value < (uint8_t)TacticType::Count;
+}
+
+void WriteTactics(ByteWriter& out, const TacticsState& state) {
+    for (const auto& side : state.cooldowns) for (uint16_t ticks : side) out.u16(ticks);
+    out.u16((uint16_t)state.smokes.size());
+    for (const auto& smoke : state.smokes) {
+        out.u32(smoke.id); out.u8((uint8_t)smoke.side); WriteVec(out, smoke.pos); out.u16(smoke.ticks_left);
+    }
+    const auto& drop = state.drop;
+    out.u32(drop.id); WriteVec(out, drop.pos); out.u8((uint8_t)drop.phase); out.u16(drop.ticks_left);
+    out.u8((uint8_t)drop.claimant); out.u16(drop.capture_ticks); out.u8(drop.contested ? 1 : 0);
+}
+
+bool ReadTactics(ByteReader& in, TacticsState& state) {
+    for (auto& side : state.cooldowns) for (int i = 0; i < kTacticCount; i++) {
+        side[i] = in.u16();
+        if (side[i] > TacticCooldown((TacticType)i)) return false;
+    }
+    const uint16_t count = in.u16();
+    if (count > 16) return false; // only two can normally coexist; leave room for future variants
+    state.smokes.reserve(count);
+    for (uint16_t i = 0; i < count; i++) {
+        SmokeState smoke;
+        smoke.id = in.u32();
+        if (!smoke.id || !ReadSide(in, smoke.side) || !ReadBoardPosition(in, smoke.pos)) return false;
+        smoke.ticks_left = in.u16();
+        if (smoke.ticks_left == 0 || smoke.ticks_left > kSmokeTicks) return false;
+        for (const auto& previous : state.smokes) if (previous.id == smoke.id) return false;
+        state.smokes.push_back(smoke);
+    }
+    auto& drop = state.drop;
+    drop.id = in.u32();
+    if (!ReadBoardPosition(in, drop.pos)) return false;
+    const uint8_t phase = in.u8();
+    drop.ticks_left = in.u16();
+    const uint8_t claimant = in.u8();
+    drop.capture_ticks = in.u16();
+    const uint8_t contested = in.u8();
+    if (phase >= (uint8_t)SupplyDropPhase::Count || claimant >= (uint8_t)ControlOwner::Count ||
+        drop.ticks_left > kDropAvailableTicks || drop.capture_ticks > kDropCaptureTicks || contested > 1) return false;
+    drop.phase = (SupplyDropPhase)phase;
+    drop.claimant = (ControlOwner)claimant;
+    drop.contested = contested != 0;
+    return in.ok();
+}
+
 void WriteBattleState(ByteWriter& out, const EvBattleState& state) {
     for (const HeadquartersState& base : state.bases) {
         out.u32(base.id);
@@ -72,7 +185,21 @@ void WriteBattleState(ByteWriter& out, const EvBattleState& state) {
         out.u32(unit.target_id);
         out.u8((uint8_t)unit.phase);
         out.u16(unit.cooldown);
+        out.u32(unit.trench_id); out.u8(unit.trench_slot);
+        out.u16(unit.trench_idle_ticks); out.u16(unit.trench_reentry_ticks);
+        out.u8((uint8_t)unit.order); out.u16(unit.order_ticks); WriteVec(out, unit.order_pos);
+        out.u32(unit.dismissed_trench_id); out.u8(unit.exiting_trench ? 1 : 0); WriteVec(out, unit.trench_exit_pos);
     }
+    out.u16((uint16_t)state.weapons.size());
+    for (const WeaponState& weapon : state.weapons) WriteWeapon(out, weapon);
+    out.u16((uint16_t)state.trenches.size());
+    for (const TrenchState& trench : state.trenches) {
+        out.u32(trench.id); out.u8((uint8_t)trench.builder_side);
+        out.u8(trench.col); out.u8(trench.row); out.u16(trench.dig_ticks);
+        for (uint32_t slot : trench.slots) out.u32(slot);
+    }
+    WriteGrid(out, state.grid);
+    WriteTactics(out, state.tactics);
 }
 
 bool ReadBattleState(ByteReader& in, EvBattleState& state) {
@@ -98,15 +225,55 @@ bool ReadBattleState(ByteReader& in, EvBattleState& state) {
         unit.target_id = in.u32();
         const uint8_t phase = in.u8();
         unit.cooldown = in.u16();
+        unit.trench_id = in.u32(); unit.trench_slot = in.u8();
+        unit.trench_idle_ticks = in.u16(); unit.trench_reentry_ticks = in.u16();
+        const uint8_t order = in.u8();
+        unit.order_ticks = in.u16();
+        if (order >= (uint8_t)InfantryOrder::Count || unit.order_ticks > TacticDuration(TacticType::Hold) ||
+            !ReadBoardPosition(in, unit.order_pos)) return false;
+        unit.order = (InfantryOrder)order;
+        unit.dismissed_trench_id = in.u32();
+        const uint8_t exiting = in.u8();
+        if (exiting > 1 || !ReadBoardPosition(in, unit.trench_exit_pos)) return false;
+        unit.exiting_trench = exiting != 0;
         if (!unit.health || unit.health > kInfantryMaxHealth || target >= (uint8_t)CombatTargetKind::Count ||
             phase >= (uint8_t)InfantryPhase::Count || unit.cooldown > kInfantryAttackTicks ||
-            ++counts[(int)unit.side] > kMaxInfantryPerSide) return false;
+            ++counts[(int)unit.side] > kMaxInfantryPerSide || unit.trench_slot >= kTrenchCapacity ||
+            unit.trench_idle_ticks > kTrenchIdleTicks || unit.trench_reentry_ticks > kTrenchReentryTicks) return false;
         for (const InfantryState& previous : state.infantry) if (previous.id == unit.id) return false;
         unit.target_kind = (CombatTargetKind)target;
         unit.phase = (InfantryPhase)phase;
         state.infantry.push_back(unit);
     }
-    return in.ok();
+    const uint16_t weapon_count = in.u16();
+    if (!in.ok() || weapon_count > kMaxStateEntities) return false;
+    state.weapons.reserve(weapon_count);
+    for (uint16_t i = 0; i < weapon_count; i++) {
+        WeaponState weapon;
+        if (!ReadWeapon(in, weapon)) return false;
+        for (const WeaponState& previous : state.weapons) if (previous.id == weapon.id) return false;
+        state.weapons.push_back(weapon);
+    }
+    const uint16_t trench_count = in.u16();
+    if (!in.ok() || trench_count > kMaxStateEntities) return false;
+    state.trenches.reserve(trench_count);
+    for (uint16_t i = 0; i < trench_count; i++) {
+        TrenchState trench;
+        trench.id = in.u32();
+        if (!trench.id || !ReadSide(in, trench.builder_side) || !ReadCell(in, trench.col, trench.row)) return false;
+        trench.dig_ticks = in.u16();
+        if (trench.col == 0 || trench.col + 1 >= kCols || trench.dig_ticks > kTrenchBuildTicks) return false;
+        for (size_t slot = 0; slot < trench.slots.size(); slot++) {
+            trench.slots[slot] = in.u32();
+            if (trench.slots[slot] == 0) continue;
+            for (size_t prior = 0; prior < slot; prior++) if (trench.slots[prior] == trench.slots[slot]) return false;
+            for (const TrenchState& previous : state.trenches)
+                for (uint32_t reserved : previous.slots) if (reserved == trench.slots[slot]) return false;
+        }
+        for (const TrenchState& previous : state.trenches) if (previous.id == trench.id) return false;
+        state.trenches.push_back(trench);
+    }
+    return in.ok() && ReadGrid(in, state.grid) && ReadTactics(in, state.tactics);
 }
 
 } // namespace
@@ -173,6 +340,12 @@ std::vector<uint8_t> Encode(const ClientMsg& msg) {
             out.u8(kCancelFind);
         } else if constexpr (std::is_same_v<T, MsgLeaveMatch>) {
             out.u8(kLeaveMatch);
+        } else if constexpr (std::is_same_v<T, MsgTrenchReleaseRequest>) {
+            out.u8(kTrenchReleaseRequest);
+            out.u32(m.req_id); out.u32(m.soldier_id); out.u32(m.trench_id);
+        } else if constexpr (std::is_same_v<T, MsgTacticRequest>) {
+            out.u8(kTacticRequest);
+            out.u32(m.req_id); out.u8((uint8_t)m.type); out.u8(m.col); out.u8(m.row);
         } else {
             out.u8(kPlaceRequest);
             out.u32(m.req_id);
@@ -223,6 +396,7 @@ std::vector<uint8_t> Encode(const ServerMsg& msg) {
                         out.u32(e.weapon_id);
                         WriteVec(out, e.pos);
                         WriteVec(out, e.vel);
+                        out.f32(e.max_distance);
                     } else if constexpr (std::is_same_v<E, EvProjHit>) {
                         out.u8(kProjHit);
                         out.u32(e.proj_id);
@@ -241,6 +415,21 @@ std::vector<uint8_t> Encode(const ServerMsg& msg) {
                         out.u8((uint8_t)e.side);
                         out.u8(e.col);
                         out.u8(e.row);
+                    } else if constexpr (std::is_same_v<E, EvTrenchPlaced>) {
+                        out.u8(kTrenchPlaced);
+                        out.u32(e.trench_id); out.u8((uint8_t)e.side);
+                        out.u8(e.col); out.u8(e.row);
+                    } else if constexpr (std::is_same_v<E, EvTacticUsed>) {
+                        out.u8(kTacticUsed);
+                        out.u32(e.req_id); out.u8((uint8_t)e.side); out.u8((uint8_t)e.type); out.u8(e.col); out.u8(e.row);
+                    } else if constexpr (std::is_same_v<E, EvSuppliesGranted>) {
+                        out.u8(kSuppliesGranted); out.u8((uint8_t)e.side); out.u16((uint16_t)e.amount);
+                    } else if constexpr (std::is_same_v<E, EvCombatFx>) {
+                        out.u8(kCombatFx); out.u8((uint8_t)e.kind); out.u8((uint8_t)e.side);
+                        WriteVec(out, e.from); WriteVec(out, e.to);
+                    } else if constexpr (std::is_same_v<E, EvTrenchReleased>) {
+                        out.u8(kTrenchReleased);
+                        out.u32(e.req_id); out.u8((uint8_t)e.side); out.u32(e.soldier_id); out.u32(e.trench_id);
                     } else {
                         out.u8(kBattleState);
                         WriteBattleState(out, e);
@@ -256,6 +445,10 @@ std::vector<uint8_t> Encode(const ServerMsg& msg) {
             out.u8(kHandSlot);
             out.u8(m.slot);
             out.u8((uint8_t)m.type);
+        } else if constexpr (std::is_same_v<T, MsgTrenchReleaseResult>) {
+            out.u8(kTrenchReleaseResult); out.u32(m.req_id); out.u8((uint8_t)m.err);
+        } else if constexpr (std::is_same_v<T, MsgTacticResult>) {
+            out.u8(kTacticResult); out.u32(m.req_id); out.u8((uint8_t)m.err);
         } else {
             out.u8(kMatchEnd);
             out.u8((uint8_t)m.reason);
@@ -274,6 +467,20 @@ bool Decode(const uint8_t* data, size_t size, ClientMsg& out) {
         case kFindMatch: out = MsgFindMatch{}; break;
         case kCancelFind: out = MsgCancelFind{}; break;
         case kLeaveMatch: out = MsgLeaveMatch{}; break;
+        case kTrenchReleaseRequest: {
+            MsgTrenchReleaseRequest m;
+            m.req_id = in.u32(); m.soldier_id = in.u32(); m.trench_id = in.u32();
+            out = m; // entity existence and ownership are authoritative match rules
+            break;
+        }
+        case kTacticRequest: {
+            MsgTacticRequest m;
+            m.req_id = in.u32();
+            if (!ReadTacticType(in, m.type)) return false;
+            m.col = in.u8(); m.row = in.u8(); // server returns OutOfBounds for invalid targets
+            out = m;
+            break;
+        }
         case kPlaceRequest: {
             MsgPlaceRequest m;
             m.req_id = in.u32();
@@ -293,6 +500,7 @@ bool Decode(const uint8_t* data, size_t size, ClientMsg& out) {
 }
 
 bool Decode(const uint8_t* data, size_t size, ServerMsg& out) {
+    if (size > kMaxServerMessageBytes) return false;
     ByteReader in(data, size);
     switch (in.u8()) {
         case kQueued: out = MsgQueued{}; break;
@@ -318,15 +526,16 @@ bool Decode(const uint8_t* data, size_t size, ServerMsg& out) {
             m.has_checksum = flags & 1;
             if (m.has_checksum) m.checksum = in.u32();
             const uint16_t count = in.u16();
-            if (count > size) return false; // every event is at least one byte
+            if (count > size || count > 4096) return false; // bound allocation before parsing
             m.events.reserve(count);
+            bool have_battle_state = false;
             for (uint16_t i = 0; i < count && in.ok(); i++) {
                 switch (in.u8()) {
                     case kWeaponPlaced: {
                         EvWeaponPlaced e;
                         e.weapon_id = in.u32();
                         if (!ReadWeaponType(in, e.type) || !ReadSide(in, e.side) || !ReadCell(in, e.col, e.row)) return false;
-                        if (!e.weapon_id || e.type == WeaponType::Infantry) return false;
+                        if (!e.weapon_id || (e.type != WeaponType::Cannon && e.type != WeaponType::SCannon)) return false;
                         m.events.push_back(e);
                         break;
                     }
@@ -335,6 +544,8 @@ bool Decode(const uint8_t* data, size_t size, ServerMsg& out) {
                         e.proj_id = in.u32();
                         e.weapon_id = in.u32();
                         if (!ReadVec(in, e.pos) || !ReadVec(in, e.vel)) return false;
+                        e.max_distance = in.f32();
+                        if (!isfinite(e.max_distance) || e.max_distance < 0 || e.max_distance > kBoardW + kBoardH) return false;
                         m.events.push_back(e);
                         break;
                     }
@@ -361,7 +572,50 @@ bool Decode(const uint8_t* data, size_t size, ServerMsg& out) {
                         m.events.push_back(e);
                         break;
                     }
+                    case kTrenchPlaced: {
+                        EvTrenchPlaced e;
+                        e.trench_id = in.u32();
+                        if (!e.trench_id || !ReadSide(in, e.side) || !ReadCell(in, e.col, e.row) ||
+                            e.col == 0 || e.col + 1 >= kCols) return false;
+                        m.events.push_back(e);
+                        break;
+                    }
+                    case kTacticUsed: {
+                        EvTacticUsed e;
+                        e.req_id = in.u32();
+                        if (!ReadSide(in, e.side) || !ReadTacticType(in, e.type) || !ReadCell(in, e.col, e.row)) return false;
+                        m.events.push_back(e);
+                        break;
+                    }
+                    case kSuppliesGranted: {
+                        EvSuppliesGranted e;
+                        if (!ReadSide(in, e.side)) return false;
+                        e.amount = in.u16();
+                        if (e.amount > kMaxElixirPoints) return false;
+                        m.events.push_back(e);
+                        break;
+                    }
+                    case kCombatFx: {
+                        EvCombatFx e;
+                        const uint8_t kind = in.u8();
+                        if (kind >= (uint8_t)CombatFxKind::Count || !ReadSide(in, e.side) ||
+                            !ReadBoardPosition(in, e.from) || !ReadBoardPosition(in, e.to)) return false;
+                        e.kind = (CombatFxKind)kind;
+                        m.events.push_back(e);
+                        break;
+                    }
+                    case kTrenchReleased: {
+                        EvTrenchReleased e;
+                        e.req_id = in.u32();
+                        if (!ReadSide(in, e.side)) return false;
+                        e.soldier_id = in.u32(); e.trench_id = in.u32();
+                        if (!e.soldier_id || !e.trench_id) return false;
+                        m.events.push_back(e);
+                        break;
+                    }
                     case kBattleState: {
+                        if (have_battle_state) return false;
+                        have_battle_state = true;
                         EvBattleState e;
                         if (!ReadBattleState(in, e)) return false;
                         m.events.push_back(std::move(e));
@@ -387,6 +641,24 @@ bool Decode(const uint8_t* data, size_t size, ServerMsg& out) {
             MsgHandSlot m;
             m.slot = in.u8();
             if (m.slot >= kHandSize || !ReadWeaponType(in, m.type)) return false;
+            out = m;
+            break;
+        }
+        case kTrenchReleaseResult: {
+            MsgTrenchReleaseResult m;
+            m.req_id = in.u32();
+            const uint8_t err = in.u8();
+            if (err >= (uint8_t)TrenchReleaseError::Count) return false;
+            m.err = (TrenchReleaseError)err;
+            out = m;
+            break;
+        }
+        case kTacticResult: {
+            MsgTacticResult m;
+            m.req_id = in.u32();
+            const uint8_t err = in.u8();
+            if (err >= (uint8_t)TacticError::Count) return false;
+            m.err = (TacticError)err;
             out = m;
             break;
         }

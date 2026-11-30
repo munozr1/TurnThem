@@ -9,6 +9,9 @@ TEST_CASE("weapon art recoils only after real shots for either side") {
             CHECK(WeaponVisualFor(weapon).shot_ticks == -1);
             int since_shot = 1000;
             for (int tick = 0; tick < 900; tick++) {
+                // Exercise resting, turning, firing, and target loss during recoil.
+                weapon.active = tick % 180 >= 30 && tick % 180 < 120;
+                weapon.aim_deg = (tick / 180) % 2 == 0 ? 0 : 315;
                 const bool fired = tt::StepWeapon(weapon, nullptr);
                 since_shot = fired ? 0 : since_shot + 1;
                 const WeaponVisual visual = WeaponVisualFor(weapon);

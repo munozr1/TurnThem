@@ -4,15 +4,27 @@
 
 namespace tt {
 
+enum class ControlOwner : uint8_t { Neutral, White, Black, Count };
+constexpr ControlOwner ControlFor(Side side) {
+    return side == Side::White ? ControlOwner::White : ControlOwner::Black;
+}
+constexpr int kRearZoneRows = 4;
+
 struct Tile {
+    // Original half is retained for map presentation; deployment uses control.
     Side side = Side::White;
     bool occupied = false; // a weapon sits here
     bool padding = false;  // clearance around a weapon
+    ControlOwner control = ControlOwner::Neutral;
+    ControlOwner challenger = ControlOwner::Neutral;
+    uint16_t capture_ticks = 0;
+    bool contested = false;
+    bool supplied = false; // current owner has an uncontested route to its HQ
 };
 
 class Grid {
 public:
-    // top half black, bottom half white
+    // Four controlled rear rows per side, neutral middle, and reserved HQs.
     static Grid Initial();
     static bool InBounds(int col, int row) {
         return (unsigned)col < (unsigned)kCols && (unsigned)row < (unsigned)kRows;
@@ -26,7 +38,7 @@ public:
     // release its cell and clearance, retaining padding shared by other weapons
     void RemoveWeapon(int col, int row);
     int Count(Side side) const;
-    // FNV-1a over every tile's side/occupied/padding, for desync checks
+    // FNV-1a over static placement and dynamic control state.
     uint32_t Checksum() const;
 
 private:
@@ -50,13 +62,21 @@ enum class PlaceError : uint8_t {
     NotEnoughElixir,
     SetupArtilleryOnly,
     UnitLimit,
+    OutsideRearZone,
+    Contested,
+    Unsupplied,
     Count
 };
 const char* PlaceErrorText(PlaceError err);
 
-// board rules only (hand, timing and rate limits are the Match's job)
+// Shared ground permission; does not check structures or infantry occupancy.
+PlaceError ValidateControlledGround(const Grid& grid, Side side, int col, int row);
+// Board rules only (hand, timing and rate limits are the Match's job).
 PlaceError ValidatePlacement(const Grid& grid, Side side, int col, int row);
-// Deployment zones are fixed halves, independent of mutable Tile::side.
+bool InRearZone(Side side, int col, int row);
+// Infantry reinforcements remain restricted to the four rear staging rows.
 bool InDeploymentZone(Side side, int col, int row);
+// Four-neighbour connectivity from each HQ through owned uncontested ground.
+void RecomputeSupply(Grid& grid);
 
 } // namespace tt

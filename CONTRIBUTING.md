@@ -21,7 +21,7 @@ Use a short name such as `feat/deck-selection`, `fix/card-hitbox`, or `docs/buil
 
 - Start with the state the feature needs. Identify who owns it, which function updates it, and which code reads it. Use plain structs for records and arrays or vectors for collections processed together. Reuse a class when it already owns the data or resource.
 - Search for the behavior and read its callers before adding a function, class, or dependency. For example, card art and animation frame names already live in [the sprite data](assets/sprites_data_file.json). A new card with the same drawing behavior can use that data and the existing [`Atlas` and `CardData` types](include/sprites.h). If a new abstraction is necessary, explain what the existing one cannot represent.
-- In the multiplayer simulation, `Match` owns weapon state and steps weapons in placement order. Both `Match` and `MatchView` call `StepWeapon`. A change to weapon timing belongs in that shared function. Preserve tick order and keep rendering and ENet dependencies outside the headless core.
+- In the multiplayer simulation, `Match` owns weapon state and calls `StepWeapon` in placement order. `MatchView` renders authoritative snapshots so passive targeting and firing stay synchronized. A change to weapon timing belongs in `StepWeapon`. Preserve tick order and keep rendering and ENet dependencies outside the headless core.
 
 ## Verify and open the PR
 

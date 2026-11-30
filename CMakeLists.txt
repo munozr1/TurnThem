@@ -46,6 +46,9 @@ endfunction()
 # so the server builds on a headless box
 add_library(turnthem_core STATIC
     core/src/battle.cpp
+    core/src/control.cpp
+    core/src/trenches.cpp
+    core/src/tactics.cpp
     core/src/grid.cpp
     core/src/collision.cpp
     core/src/weapons.cpp
@@ -125,6 +128,12 @@ if(TURNTHEM_BUILD_TESTS)
         tests/main.cpp
         tests/test_battle.cpp
         tests/test_grid.cpp
+        tests/test_control.cpp
+        tests/test_trenches.cpp
+        tests/test_trench_release.cpp
+        tests/test_tactics.cpp
+        tests/test_tactics_match.cpp
+        tests/test_tactics_bot.cpp
         tests/test_collision.cpp
         tests/test_weapons.cpp
         tests/test_weapon_visual.cpp

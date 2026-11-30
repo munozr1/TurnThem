@@ -62,7 +62,7 @@ bool DetectTileCollision(const Grid& grid, Vec2 from, Vec2 to, Side side, TileHi
                 }
             }
         }
-        // Ground never absorbs shells or changes allegiance in arena combat.
+        // Ground never absorbs shells; only infantry changes its control.
         if (weapon_id == 0) return false;
         t = fminf(fmaxf(t, 0.0f), 1.0f);
         hit.col = c;
@@ -73,7 +73,7 @@ bool DetectTileCollision(const Grid& grid, Vec2 from, Vec2 to, Side side, TileHi
         return true;
     };
 
-    // the starting cell too: an enemy shot may have flipped it while we were inside
+    // Check the starting cell too: a shell may already be inside an enemy gun.
     if (is_hit(col, row, 0.0f, 0.0f, 0.0f)) return true;
 
     while (cols_left > 0 || rows_left > 0) {

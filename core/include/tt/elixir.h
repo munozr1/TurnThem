@@ -19,7 +19,7 @@ constexpr ElixirPoints ElixirToPoints(int elixir) { return elixir * kElixirTicks
 constexpr ElixirPoints kMaxElixirPoints = ElixirToPoints(kMaxElixir);
 constexpr ElixirPoints kStartElixirPoints = ElixirToPoints(kStartElixir);
 
-constexpr int CardCost(WeaponType) { return 3; }
+constexpr int CardCost(WeaponType type) { return type == WeaponType::Trench ? 2 : 3; }
 constexpr ElixirPoints CardCostPoints(WeaponType type) { return ElixirToPoints(CardCost(type)); }
 
 // points gained on `tick`: nothing outside play (countdown, after the end),

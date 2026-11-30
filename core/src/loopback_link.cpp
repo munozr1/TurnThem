@@ -31,6 +31,20 @@ void LoopbackLink::BotAct() {
     const bool setup = match.phase() == MatchPhase::Setup;
     const ElixirPoints available = setup ? match.setup_elixir(bot) : match.elixir(bot);
     bot_next_tick_ = match.tick() + 20;
+    if (!setup) {
+        if (const auto release = ChooseBotTrenchRelease(match.grid(), bot, match.infantry(), match.weapons(),
+                                                        match.trenches(), match.tactics())) {
+            host_->OnClientMessage(bot, MsgTrenchReleaseRequest{bot_req_id_++, release->soldier_id, release->trench_id});
+            bot_next_tick_ = match.tick() + 2 * kTickRate;
+            return;
+        }
+        if (const auto tactic = ChooseBotTactic(match.grid(), bot, match.infantry(), match.weapons(),
+                                                match.tactics(), available)) {
+            host_->OnClientMessage(bot, MsgTacticRequest{bot_req_id_++, tactic->type, tactic->col, tactic->row});
+            bot_next_tick_ = match.tick() + 2 * kTickRate;
+            return;
+        }
+    }
     const uint8_t first = (uint8_t)(rng_() % kHandSize);
     for (uint8_t i = 0; i < kHandSize; i++) {
         const uint8_t slot = (uint8_t)((first + i) % kHandSize);
@@ -39,7 +53,9 @@ void LoopbackLink::BotAct() {
         const auto choice = ChooseBotPlacement(match.grid(), bot, rng_, [&](int col, int row) {
             if (card == WeaponType::Infantry)
                 return ValidateInfantryPlacement(match.grid(), bot, col, row, match.infantry()) == PlaceError::Ok;
-            return ValidateArtilleryPlacement(match.grid(), bot, col, row, match.infantry()) == PlaceError::Ok;
+            if (card == WeaponType::Trench)
+                return ValidateTrenchPlacement(match.grid(), bot, col, row, match.infantry(), match.trenches()) == PlaceError::Ok;
+            return ValidateArtilleryPlacement(match.grid(), bot, col, row, match.infantry(), match.trenches()) == PlaceError::Ok;
         });
         if (!choice) continue;
         host_->OnClientMessage(bot, MsgPlaceRequest{bot_req_id_++, slot, choice->col, choice->row, card, setup});

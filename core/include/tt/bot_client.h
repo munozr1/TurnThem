@@ -30,6 +30,7 @@ private:
     std::mt19937_64 rng_;
     double place_every_s_;
     double next_place_ = 0;
+    double next_tactic_ = 0;
     bool asked_ = false;
     int placed_ = 0;
     int rejected_ = 0;

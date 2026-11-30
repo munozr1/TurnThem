@@ -12,6 +12,10 @@ MatchHost::MatchHost(uint32_t match_id, const MatchConfig& config) : id_(match_i
 void MatchHost::OnClientMessage(Side side, const ClientMsg& msg) {
     if (auto* place = std::get_if<MsgPlaceRequest>(&msg)) {
         match_.SubmitPlace(side, place->req_id, place->slot, place->col, place->row, place->expected, place->setup);
+    } else if (auto* tactic = std::get_if<MsgTacticRequest>(&msg)) {
+        match_.SubmitTactic(side, tactic->req_id, tactic->type, tactic->col, tactic->row);
+    } else if (auto* release = std::get_if<MsgTrenchReleaseRequest>(&msg)) {
+        match_.SubmitTrenchRelease(side, release->req_id, release->soldier_id, release->trench_id);
     } else if (std::holds_alternative<MsgLeaveMatch>(msg)) {
         match_.Forfeit(side);
     }
@@ -46,6 +50,13 @@ void MatchHost::Step() {
         else if (auto* e = std::get_if<EvWeaponHit>(&event)) shared.events.push_back(*e);
         else if (auto* e = std::get_if<EvSquadPlaced>(&event)) shared.events.push_back(*e);
         else if (auto* e = std::get_if<EvBattleState>(&event)) shared.events.push_back(*e);
+        else if (auto* e = std::get_if<EvTrenchPlaced>(&event)) shared.events.push_back(*e);
+        else if (auto* e = std::get_if<EvTacticUsed>(&event)) shared.events.push_back(*e);
+        else if (auto* e = std::get_if<EvSuppliesGranted>(&event)) shared.events.push_back(*e);
+        else if (auto* e = std::get_if<EvCombatFx>(&event)) shared.events.push_back(*e);
+        else if (auto* e = std::get_if<EvTrenchReleased>(&event)) shared.events.push_back(*e);
+        else if (auto* e = std::get_if<EvTrenchReleaseResult>(&event)) private_msgs.push_back({e->to, MsgTrenchReleaseResult{e->req_id, e->err}});
+        else if (auto* e = std::get_if<EvTacticResult>(&event)) private_msgs.push_back({e->to, MsgTacticResult{e->req_id, e->err}});
         else if (auto* e = std::get_if<EvPlaceResult>(&event)) private_msgs.push_back({e->to, MsgPlaceResult{e->req_id, e->err, e->weapon_id}});
         else if (auto* e = std::get_if<EvHandSlot>(&event)) private_msgs.push_back({e->to, MsgHandSlot{e->slot, e->type}});
         else ended = &std::get<EvMatchEnded>(event);

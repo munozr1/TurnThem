@@ -9,7 +9,7 @@
 // byte is the message type, all integers little-endian, floats as IEEE-754 bits.
 namespace tt {
 
-constexpr uint32_t kProtocolVersion = 4; // setup, headquarters and infantry squads
+constexpr uint32_t kProtocolVersion = 7; // individual trench release and authoritative exit state
 constexpr uint16_t kDefaultPort = 7777;
 constexpr uint32_t kChecksumEvery = 60;  // ticks between battle-state checksums
 
@@ -55,10 +55,12 @@ struct MsgPlaceRequest {
     WeaponType expected; // what the client thinks is in the slot
     bool setup = false; // reject delayed setup requests once combat has begun
 };
-using ClientMsg = std::variant<MsgFindMatch, MsgCancelFind, MsgLeaveMatch, MsgPlaceRequest>;
+struct MsgTacticRequest { uint32_t req_id; TacticType type; uint8_t col, row; };
+struct MsgTrenchReleaseRequest { uint32_t req_id, soldier_id, trench_id; };
+using ClientMsg = std::variant<MsgFindMatch, MsgCancelFind, MsgLeaveMatch, MsgPlaceRequest, MsgTacticRequest, MsgTrenchReleaseRequest>;
 
 // server -> client
-using TickEvent = std::variant<EvWeaponPlaced, EvProjSpawned, EvProjHit, EvWeaponHit, EvSquadPlaced, EvBattleState>;
+using TickEvent = std::variant<EvWeaponPlaced, EvProjSpawned, EvProjHit, EvWeaponHit, EvSquadPlaced, EvBattleState, EvTrenchPlaced, EvTacticUsed, EvSuppliesGranted, EvCombatFx, EvTrenchReleased>;
 struct MsgQueued {};
 struct MsgMatchStart {
     uint32_t match_id;
@@ -90,7 +92,9 @@ struct MsgMatchEnd {
     uint16_t white, black;
     uint32_t end_tick;
 };
-using ServerMsg = std::variant<MsgQueued, MsgMatchStart, MsgTick, MsgPlaceResult, MsgHandSlot, MsgMatchEnd>;
+struct MsgTacticResult { uint32_t req_id; TacticError err; };
+struct MsgTrenchReleaseResult { uint32_t req_id; TrenchReleaseError err; };
+using ServerMsg = std::variant<MsgQueued, MsgMatchStart, MsgTick, MsgPlaceResult, MsgHandSlot, MsgMatchEnd, MsgTacticResult, MsgTrenchReleaseResult>;
 
 std::vector<uint8_t> Encode(const ClientMsg& msg);
 std::vector<uint8_t> Encode(const ServerMsg& msg);

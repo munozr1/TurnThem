@@ -13,7 +13,7 @@ WeaponState MakeWeapon(uint32_t id, WeaponType type, Side side, int col, int row
     weapon.col = (uint8_t)col;
     weapon.row = (uint8_t)row;
     weapon.placed_tick = tick;
-    return weapon; // a SCannon starts its first sweep immediately, like the original
+    return weapon;
 }
 
 Vec2 DirFromDeg(int deg) {
@@ -54,54 +54,23 @@ static bool StepCannon(WeaponState& w, Shot* shot) {
     return fired;
 }
 
-static void SwivelStep(WeaponState& w) {
-    const int target = kSCannonPattern[w.pattern_idx];
-    const int diff = target - w.angle_deg;
-    if (abs(diff) > 1) {
-        w.angle_deg += diff > 0 ? kSCannonSwivelStep : -kSCannonSwivelStep;
-    } else {
-        w.angle_deg = target;
-        w.phase = WeaponState::Phase::Animating;
-        w.timer = 0;
-        w.anim_frame = 0;
-    }
+static int NormalizeAngle(int angle) {
+    angle %= 360;
+    return angle < 0 ? angle + 360 : angle;
 }
 
 static bool StepSCannon(WeaponState& w, Shot* shot) {
-    using Phase = WeaponState::Phase;
-    switch (w.phase) {
-        case Phase::Idle:
-            if (++w.timer >= kSCannonIdle) {
-                w.pattern_idx = 0;
-                w.timer = 0;
-                w.phase = Phase::Rotating;
-                SwivelStep(w);
-            }
-            break;
-        case Phase::ShotDelay:
-            if (++w.timer >= kSCannonShotDelay) {
-                w.pattern_idx = (uint8_t)((w.pattern_idx + 1) % kSCannonPatternLen);
-                w.timer = 0;
-                if (w.pattern_idx == 0) {
-                    w.phase = Phase::Idle;
-                } else {
-                    w.phase = Phase::Rotating;
-                    SwivelStep(w);
-                }
-            }
-            break;
-        case Phase::Rotating:
-            SwivelStep(w);
-            break;
-        case Phase::Animating:
-            break;
-    }
-
-    // the animation runs in the same tick the barrel arrives, and fires on its last frame
+    if (w.cooldown > 0) --w.cooldown;
+    if (w.shot_age >= 0 && w.shot_age < 12) ++w.shot_age;
     bool fired = false;
-    if (w.phase == Phase::Animating && ++w.timer >= kAnimTicksPerFrame) {
-        w.timer = 0;
-        if (++w.anim_frame >= kAnimFrames) {
+    if (w.active) {
+        w.aim_deg = NormalizeAngle(w.aim_deg);
+        // Shortest turn across the 0/359 seam; an exact half-turn goes clockwise.
+        const int diff = NormalizeAngle(w.aim_deg - w.angle_deg + 180) - 180;
+        if (abs(diff) <= kSCannonSwivelStep) w.angle_deg = w.aim_deg;
+        else w.angle_deg = NormalizeAngle(w.angle_deg + (diff == -180 || diff > 0
+                                                    ? kSCannonSwivelStep : -kSCannonSwivelStep));
+        if (w.angle_deg == w.aim_deg && w.cooldown == 0) {
             fired = true;
             if (shot) {
                 const Vec2 dir = DirFromDeg(w.angle_deg - 90);
@@ -110,10 +79,16 @@ static bool StepSCannon(WeaponState& w, Shot* shot) {
                 shot->pos = {center.x + offset.x, center.y + offset.y};
                 shot->vel = ToWorld(w.side, {dir.x * kSCannonSpeed, dir.y * kSCannonSpeed});
             }
-            w.anim_frame = 0;
-            w.phase = Phase::ShotDelay;
+            w.shot_age = 0;
+            if (++w.burst_shots == kSCannonBurstSize) {
+                w.burst_shots = 0;
+                w.cooldown = kSCannonRecovery;
+            } else {
+                w.cooldown = kSCannonShotDelay;
+            }
         }
     }
+    w.anim_frame = w.shot_age >= 0 && w.shot_age < 4 ? 1 : w.shot_age >= 4 && w.shot_age < 12 ? 2 : 0;
     w.age++;
     return fired;
 }
@@ -123,6 +98,7 @@ bool StepWeapon(WeaponState& weapon, Shot* shot) {
         case WeaponType::Cannon: return StepCannon(weapon, shot);
         case WeaponType::SCannon: return StepSCannon(weapon, shot);
         case WeaponType::Infantry: break; // infantry lives in Match's mobile array
+        case WeaponType::Trench: break; // trenches are shared cover in Match's terrain array
         case WeaponType::Count: break;
     }
     weapon.age++;

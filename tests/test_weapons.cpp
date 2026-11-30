@@ -55,37 +55,125 @@ TEST_CASE("cannon animation cycles through its three frames after each shot") {
     CHECK(frames[30] == 0);
 }
 
-TEST_CASE("scannon sweep matches the original timeline") {
-    const auto fired = Run(MakeWeapon(1, WeaponType::SCannon, Side::White, 6, 12, 0), 900);
-    const uint32_t ages[] = {29, 98, 167, 236, 305, 412, 481, 550, 619, 688, 795, 864};
-    const int angles[] = {0, 45, 0, -45, 0, 0, 45, 0, -45, 0, 0, 45};
-    REQUIRE(fired.size() == 12);
+TEST_CASE("scannon stays still and never fires without an enemy target") {
+    auto weapon = MakeWeapon(1, WeaponType::SCannon, Side::White, 6, 12, 0);
+    for (int tick = 0; tick < 900; ++tick) {
+        CHECK_FALSE(StepWeapon(weapon, nullptr));
+        CHECK(weapon.angle_deg == 0);
+        CHECK(weapon.shot_age == -1);
+        CHECK(weapon.anim_frame == 0);
+    }
+    CHECK(weapon.age == 900);
+    weapon.active = true;
+    CHECK(StepWeapon(weapon, nullptr));
+    CHECK(weapon.shot_age == 0);
+}
+
+TEST_CASE("scannon fires three fast rounds then recovers while a target remains") {
+    auto weapon = MakeWeapon(1, WeaponType::SCannon, Side::White, 6, 12, 0);
+    weapon.active = true;
+    const auto fired = Run(weapon, 220);
+    const uint32_t ages[] = {0, 12, 24, 72, 84, 96, 144, 156, 168, 216};
+    REQUIRE(fired.size() == 10);
     for (size_t i = 0; i < fired.size(); i++) {
         CAPTURE(i);
         CHECK(fired[i].age == ages[i]);
-        CHECK(fired[i].angle == angles[i]);
+        CHECK(fired[i].angle == 0);
     }
 }
 
 TEST_CASE("scannon shots leave from the barrel tip, 18 px out") {
-    const auto fired = Run(MakeWeapon(1, WeaponType::SCannon, Side::White, 6, 12, 0), 100);
-    REQUIRE(fired.size() == 2);
+    auto weapon = MakeWeapon(1, WeaponType::SCannon, Side::White, 6, 12, 0);
+    weapon.active = true;
+    Shot shot;
+    REQUIRE(StepWeapon(weapon, &shot));
     const Vec2 c = CellCenter(6, 12);
-    CHECK(fired[0].shot.pos.x == doctest::Approx(c.x));
-    CHECK(fired[0].shot.pos.y == doctest::Approx(c.y - kSCannonBarrel));
-    CHECK(fired[0].shot.vel.y == doctest::Approx(-kSCannonSpeed));
+    CHECK(shot.pos.x == doctest::Approx(c.x));
+    CHECK(shot.pos.y == doctest::Approx(c.y - kSCannonBarrel));
+    CHECK(shot.vel.y == doctest::Approx(-kSCannonSpeed));
+    weapon.aim_deg = 45;
+    const auto fired = Run(weapon, 23);
+    REQUIRE(fired.size() == 1);
+    CHECK(fired[0].age == 23);
     const float h = 0.70710678f;
-    CHECK(fired[1].shot.pos.x == doctest::Approx(c.x + kSCannonBarrel * h));
-    CHECK(fired[1].shot.pos.y == doctest::Approx(c.y - kSCannonBarrel * h));
-    CHECK(fired[1].shot.vel.x == doctest::Approx(kSCannonSpeed * h));
-    CHECK(fired[1].shot.vel.y == doctest::Approx(-kSCannonSpeed * h));
+    CHECK(fired[0].shot.pos.x == doctest::Approx(c.x + kSCannonBarrel * h));
+    CHECK(fired[0].shot.pos.y == doctest::Approx(c.y - kSCannonBarrel * h));
+    CHECK(fired[0].shot.vel.x == doctest::Approx(kSCannonSpeed * h));
+    CHECK(fired[0].shot.vel.y == doctest::Approx(-kSCannonSpeed * h));
+}
+
+TEST_CASE("scannon turns the shortest way and only fires after reaching its target") {
+    for (int direction : {-1, 1}) {
+        CAPTURE(direction);
+        auto weapon = MakeWeapon(1, WeaponType::SCannon, Side::White, 6, 12, 0);
+        weapon.active = true;
+        weapon.angle_deg = direction == 1 ? 350 : 10;
+        weapon.aim_deg = direction == 1 ? 10 : 350;
+        for (int tick = 0; tick < 9; ++tick) CHECK_FALSE(StepWeapon(weapon, nullptr));
+        CHECK(weapon.angle_deg == (direction == 1 ? 8 : 352));
+        CHECK(StepWeapon(weapon, nullptr));
+        CHECK(weapon.angle_deg == weapon.aim_deg);
+    }
+    auto behind = MakeWeapon(1, WeaponType::SCannon, Side::White, 6, 12, 0);
+    behind.active = true;
+    behind.aim_deg = 180;
+    CHECK_FALSE(StepWeapon(behind, nullptr));
+    CHECK(behind.angle_deg == 2);
+    for (int tick = 1; tick < 89; ++tick) CHECK_FALSE(StepWeapon(behind, nullptr));
+    CHECK(StepWeapon(behind, nullptr));
+    CHECK(behind.angle_deg == 180);
+}
+
+TEST_CASE("scannon target loss preserves burst cooldown without firing queued rounds") {
+    auto weapon = MakeWeapon(1, WeaponType::SCannon, Side::White, 6, 12, 0);
+    weapon.active = true;
+    REQUIRE(StepWeapon(weapon, nullptr)); // age 0
+    weapon.active = false;
+    for (int tick = 1; tick < 5; ++tick) CHECK_FALSE(StepWeapon(weapon, nullptr));
+    weapon.active = true;
+    for (int tick = 5; tick < 12; ++tick) CHECK_FALSE(StepWeapon(weapon, nullptr));
+    CHECK(StepWeapon(weapon, nullptr)); // age 12, second round
+    for (int tick = 13; tick < 24; ++tick) CHECK_FALSE(StepWeapon(weapon, nullptr));
+    CHECK(StepWeapon(weapon, nullptr)); // age 24, third round
+    CHECK(weapon.cooldown == kSCannonRecovery);
+    weapon.active = false;
+    for (int tick = 25; tick < 72; ++tick) CHECK_FALSE(StepWeapon(weapon, nullptr));
+    CHECK(weapon.cooldown == 1);
+    weapon.active = true;
+    CHECK(StepWeapon(weapon, nullptr)); // age 72, cooldown elapsed while idle
+    weapon.active = false;
+    for (int tick = 0; tick < 100; ++tick) CHECK_FALSE(StepWeapon(weapon, nullptr));
+    weapon.active = true;
+    CHECK(StepWeapon(weapon, nullptr));
+    for (int tick = 1; tick < 12; ++tick) CHECK_FALSE(StepWeapon(weapon, nullptr));
+    CHECK(StepWeapon(weapon, nullptr));
+}
+
+TEST_CASE("scannon stops turning immediately when its target disappears") {
+    auto weapon = MakeWeapon(1, WeaponType::SCannon, Side::White, 6, 12, 0);
+    weapon.active = true;
+    weapon.aim_deg = 90;
+    for (int tick = 0; tick < 10; ++tick) CHECK_FALSE(StepWeapon(weapon, nullptr));
+    CHECK(weapon.angle_deg == 20);
+    weapon.active = false;
+    for (int tick = 0; tick < 100; ++tick) CHECK_FALSE(StepWeapon(weapon, nullptr));
+    CHECK(weapon.angle_deg == 20);
+    CHECK(weapon.shot_age == -1);
+    weapon.active = true;
+    weapon.aim_deg = 0;
+    for (int tick = 0; tick < 9; ++tick) CHECK_FALSE(StepWeapon(weapon, nullptr));
+    CHECK(StepWeapon(weapon, nullptr));
 }
 
 TEST_CASE("black weapons are the point reflection of white ones") {
     for (WeaponType type : {WeaponType::Cannon, WeaponType::SCannon}) {
         CAPTURE((int)type);
-        const auto white = Run(MakeWeapon(1, type, Side::White, 4, 13, 0), 500);
-        const auto black = Run(MakeWeapon(2, type, Side::Black, kCols - 1 - 4, kRows - 1 - 13, 0), 500);
+        auto white_weapon = MakeWeapon(1, type, Side::White, 4, 13, 0);
+        auto black_weapon = MakeWeapon(2, type, Side::Black, kCols - 1 - 4, kRows - 1 - 13, 0);
+        white_weapon.active = black_weapon.active = true;
+        white_weapon.aim_deg = black_weapon.aim_deg = 315;
+        const auto white = Run(white_weapon, 500);
+        const auto black = Run(black_weapon, 500);
         REQUIRE(white.size() == black.size());
         REQUIRE(!white.empty());
         for (size_t i = 0; i < white.size(); i++) {

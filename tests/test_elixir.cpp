@@ -14,8 +14,8 @@ MatchConfig Config(uint32_t countdown = 10, uint32_t duration = 6000) {
     return config;
 }
 
-PlaceError Place(Match& match, Side side, int col, int row) {
-    match.SubmitPlace(side, 1, 0, (uint8_t)col, (uint8_t)row, match.hand(side)[0]);
+PlaceError Place(Match& match, Side side, int col, int row, uint8_t slot = 0) {
+    match.SubmitPlace(side, 1, slot, (uint8_t)col, (uint8_t)row, match.hand(side)[slot]);
     std::vector<Event> events;
     match.Step(events);
     for (const Event& e : events)
@@ -59,21 +59,21 @@ TEST_CASE("a match starts at 5 elixir, holds it through the countdown, then gain
 TEST_CASE("placing a card costs 3 elixir and is refused when you can't afford it") {
     Match match(Config());
     StepTo(match, match.start_tick());
-    REQUIRE(Place(match, Side::White, 2, 15) == PlaceError::Ok);
+    REQUIRE(Place(match, Side::White, 2, 16) == PlaceError::Ok);
     // 5 elixir, +1 point on the placement tick (regen comes first), -3 elixir
     const ElixirPoints after = ElixirToPoints(5) + 1 - CardCostPoints(WeaponType::Cannon);
     CHECK(match.elixir(Side::White) == after);
 
     StepTo(match, match.tick() + 10); // past the rate limit
     const Hand before = match.hand(Side::White);
-    CHECK(Place(match, Side::White, 8, 15) == PlaceError::NotEnoughElixir);
+    CHECK(Place(match, Side::White, 8, 16, 1) == PlaceError::NotEnoughElixir);
     CHECK(match.hand(Side::White) == before); // nothing spent, no card drawn
-    CHECK(match.grid().at(8, 15).occupied == false);
+    CHECK(match.grid().at(8, 16).occupied == false);
 
     // exactly when the elixir is there, it goes through
-    const ElixirPoints missing = CardCostPoints(WeaponType::Cannon) - match.elixir(Side::White);
+    const ElixirPoints missing = CardCostPoints(match.hand(Side::White)[1]) - match.elixir(Side::White);
     StepTo(match, match.tick() + missing - 1); // the Place() step itself adds the last point
-    CHECK(Place(match, Side::White, 8, 15) == PlaceError::Ok);
+    CHECK(Place(match, Side::White, 8, 16, 1) == PlaceError::Ok);
     CHECK(match.elixir(Side::White) == 0);
 }
 
@@ -83,7 +83,7 @@ TEST_CASE("board rules are reported before elixir") {
     Match broke(poor);
     StepTo(broke, broke.start_tick());
     CHECK(Place(broke, Side::White, 6, 5) == PlaceError::NotOwnTile);
-    CHECK(Place(broke, Side::White, 6, 15) == PlaceError::NotEnoughElixir);
+    CHECK(Place(broke, Side::White, 6, 16) == PlaceError::NotEnoughElixir);
 }
 
 TEST_CASE("the last minute's double elixir is visible in a short match") {
@@ -97,6 +97,7 @@ TEST_CASE("live supplies bound total deployments even if headquarters destructio
     // a player who places whenever they can afford to, for a whole 3-minute match
     Match match(Config(10, 180 * kTickRate));
     int placed = 0;
+    ElixirPoints spent = 0;
     std::vector<Event> events;
     while (!match.ended()) {
         if (match.tick() >= match.start_tick() && match.elixir(Side::White) >= CardCostPoints(WeaponType::Cannon)) {
@@ -113,26 +114,27 @@ TEST_CASE("live supplies bound total deployments even if headquarters destructio
             }
         }
         const size_t before = events.size();
+        const auto attempted_cost = CardCostPoints(match.hand(Side::White)[0]);
         match.Step(events);
         for (size_t i = before; i < events.size(); i++)
-            if (auto* r = std::get_if<EvPlaceResult>(&events[i])) placed += r->err == PlaceError::Ok;
+            if (auto* r = std::get_if<EvPlaceResult>(&events[i])) if (r->err == PlaceError::Ok) { placed++; spent += attempted_cost; }
     }
     // 5 to start, ~43 over two normal minutes, ~43 in the double minute: ~90 elixir, ~30 cards
     CHECK(placed > 0);
-    CHECK(placed <= 31);
+    CHECK(spent <= ElixirToPoints(91));
 }
 
 TEST_CASE("setup allowance buys two guns without spending or regenerating combat supplies") {
     Match match(Config(120, 6000));
     CHECK(match.setup_elixir(Side::White) == ElixirToPoints(6));
-    REQUIRE(Place(match, Side::White, 2, 15) == PlaceError::Ok);
+    REQUIRE(Place(match, Side::White, 2, 16) == PlaceError::Ok);
     CHECK(match.setup_elixir(Side::White) == ElixirToPoints(3));
     CHECK(match.elixir(Side::White) == ElixirToPoints(5));
     StepTo(match, 10);
-    REQUIRE(Place(match, Side::White, 8, 15) == PlaceError::Ok);
+    REQUIRE(Place(match, Side::White, 8, 16, 1) == PlaceError::Ok);
     CHECK(match.setup_elixir(Side::White) == 0);
     StepTo(match, 20);
-    CHECK(Place(match, Side::White, 11, 15) == PlaceError::NotEnoughElixir);
+    CHECK(Place(match, Side::White, 11, 16) == PlaceError::NotEnoughElixir);
     StepTo(match, match.start_tick());
     CHECK(match.projectiles().empty());
     CHECK(match.elixir(Side::White) == ElixirToPoints(5));

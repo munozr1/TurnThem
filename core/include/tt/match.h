@@ -32,23 +32,40 @@ struct ProjectileState {
     Vec2 pos;
     Vec2 vel; // px/s
     uint32_t spawn_tick;
+    uint16_t damage = kProjectileDamage;
+    float remaining_range = 0; // zero means unrestricted for Cannon
 };
 
 // seen by both players
 struct EvWeaponPlaced { uint32_t weapon_id; WeaponType type; Side side; uint8_t col, row; };
-struct EvProjSpawned { uint32_t proj_id; uint32_t weapon_id; Vec2 pos; Vec2 vel; };
+struct EvProjSpawned { uint32_t proj_id; uint32_t weapon_id; Vec2 pos; Vec2 vel; float max_distance = 0; };
 struct EvProjHit { uint32_t proj_id; uint8_t col, row; Vec2 point; }; // shell hits infantry/HQ; ground stays unchanged
 struct EvWeaponHit { uint32_t proj_id, weapon_id; uint16_t health; Vec2 point; }; // proj_id 0 = rifle; zero health removes weapon
 struct EvSquadPlaced { uint32_t squad_id; Side side; uint8_t col, row; };
+struct EvTrenchPlaced { uint32_t trench_id; Side side; uint8_t col, row; };
+struct EvTacticUsed { uint32_t req_id; Side side; TacticType type; uint8_t col, row; };
+struct EvTacticResult { Side to; uint32_t req_id; TacticError err; };
+struct EvTrenchReleased { uint32_t req_id; Side side; uint32_t soldier_id, trench_id; };
+struct EvTrenchReleaseResult { Side to; uint32_t req_id; TrenchReleaseError err; };
+struct EvSuppliesGranted { Side side; ElixirPoints amount; };
+enum class CombatFxKind : uint8_t { Rifle, ShellImpact, Destroyed, Count };
+struct EvCombatFx { CombatFxKind kind; Side side; Vec2 from, to; };
 // End-of-tick authoritative positions/health. At most 48 infantry total.
-struct EvBattleState { std::array<HeadquartersState, 2> bases; std::vector<InfantryState> infantry; };
+struct EvBattleState {
+    std::array<HeadquartersState, 2> bases;
+    std::vector<InfantryState> infantry;
+    std::vector<WeaponState> weapons{};
+    std::vector<TrenchState> trenches{};
+    Grid grid = Grid::Initial();
+    TacticsState tactics{};
+};
 // only for `to`
 struct EvPlaceResult { Side to; uint32_t req_id; PlaceError err; uint32_t weapon_id; };
 struct EvHandSlot { Side to; uint8_t slot; WeaponType type; };
 // end of the match
 struct EvMatchEnded { EndReason reason; Winner winner; uint16_t white, black; };
 
-using Event = std::variant<EvWeaponPlaced, EvProjSpawned, EvProjHit, EvWeaponHit, EvSquadPlaced, EvBattleState, EvPlaceResult, EvHandSlot, EvMatchEnded>;
+using Event = std::variant<EvWeaponPlaced, EvProjSpawned, EvProjHit, EvWeaponHit, EvSquadPlaced, EvTrenchPlaced, EvBattleState, EvPlaceResult, EvHandSlot, EvMatchEnded, EvTacticUsed, EvTacticResult, EvSuppliesGranted, EvCombatFx, EvTrenchReleased, EvTrenchReleaseResult>;
 
 // The authoritative simulation of one match. Runs headless at kTickRate; the
 // server owns one per match and clients only ever see its events.
@@ -59,6 +76,8 @@ public:
     // queued and applied, in arrival order, at the start of the next Step
     void SubmitPlace(Side side, uint32_t req_id, uint8_t slot, uint8_t col, uint8_t row, WeaponType expected,
                      std::optional<bool> setup = std::nullopt);
+    void SubmitTactic(Side side, uint32_t req_id, TacticType type, uint8_t col, uint8_t row);
+    void SubmitTrenchRelease(Side side, uint32_t req_id, uint32_t soldier_id, uint32_t trench_id);
     // a player quit: a forfeit once play has started, otherwise the match is cancelled
     void Forfeit(Side side);
 
@@ -79,7 +98,9 @@ public:
     const std::vector<ProjectileState>& projectiles() const { return projectiles_; }
     const std::array<HeadquartersState, 2>& bases() const { return bases_; }
     const std::vector<InfantryState>& infantry() const { return infantry_; }
-    uint32_t checksum() const { return BattleChecksum(grid_, weapons_, bases_, infantry_); }
+    const std::vector<TrenchState>& trenches() const { return trenches_; }
+    const TacticsState& tactics() const { return tactics_; }
+    uint32_t checksum() const { return BattleChecksum(grid_, weapons_, bases_, infantry_, trenches_, tactics_); }
 
 private:
     struct PendingPlace {
@@ -89,11 +110,15 @@ private:
         WeaponType expected;
         bool setup;
     };
+    struct PendingTactic { Side side; uint32_t req_id; TacticType type; uint8_t col, row; };
+    struct PendingTrenchRelease { Side side; uint32_t req_id, soldier_id, trench_id; };
 
     PlaceError CheckPlace(const PendingPlace& place) const;
     WeaponType DrawCard(bool setup = false);
     void End(EndReason reason, Winner winner, std::vector<Event>& events);
     void StepInfantry(std::vector<Event>& events);
+    void ApplyTactics(std::vector<Event>& events);
+    void ApplyTrenchReleases(std::vector<Event>& events);
 
     MatchConfig config_;
     Grid grid_;
@@ -103,10 +128,14 @@ private:
     std::array<ElixirPoints, 2> elixir_{};
     std::array<ElixirPoints, 2> setup_elixir_{};
     std::vector<PendingPlace> pending_;
+    std::vector<PendingTactic> pending_tactics_;
+    std::vector<PendingTrenchRelease> pending_trench_releases_;
     std::vector<WeaponState> weapons_;         // placement order = update order
     std::vector<ProjectileState> projectiles_; // spawn order = update order
     std::array<HeadquartersState, 2> bases_ = MakeHeadquarters();
     std::vector<InfantryState> infantry_;
+    std::vector<TrenchState> trenches_;
+    TacticsState tactics_;
     uint32_t tick_ = 0;
     uint32_t next_weapon_id_ = 1;
     uint32_t next_proj_id_ = 1;

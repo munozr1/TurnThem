@@ -1,5 +1,6 @@
 #include <enet/enet.h>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <memory>
 #include <random>
@@ -260,6 +261,7 @@ TEST_CASE("setup artillery and live squads stay synchronized over delayed ENet")
     BotClient a(MakeEnetLink(options), 81, 0.25), b(MakeEnetLink(options), 82, 0.25);
     Driver driver{server};
     bool saw_setup_artillery = false, saw_infantry = false, saw_damage = false;
+    bool saw_captured_ground = false;
     REQUIRE(driver.Until([&](double t) {
         a.Pump(t);
         b.Pump(t);
@@ -271,6 +273,9 @@ TEST_CASE("setup artillery and live squads stay synchronized over delayed ENet")
                 CHECK(view.infantry().empty());
             }
             saw_infantry |= !view.infantry().empty();
+            for (int row = kRearZoneRows; row < kRows - kRearZoneRows; row++)
+                for (int col = 0; col < kCols; col++)
+                    saw_captured_ground |= view.grid().at(col, row).control != ControlOwner::Neutral;
             for (const auto& unit : view.infantry()) saw_damage |= unit.health < kInfantryMaxHealth;
             for (const auto& weapon : view.weapons()) saw_damage |= weapon.health < kWeaponMaxHealth;
             for (const auto& base : view.bases()) saw_damage |= base.health < kBaseMaxHealth;
@@ -280,8 +285,9 @@ TEST_CASE("setup artillery and live squads stay synchronized over delayed ENet")
     CHECK(saw_setup_artillery);
     CHECK(saw_infantry);
     CHECK(saw_damage);
-    CHECK(BattleChecksum(a.view().grid(), a.view().weapons(), a.view().bases(), a.view().infantry()) ==
-          BattleChecksum(b.view().grid(), b.view().weapons(), b.view().bases(), b.view().infantry()));
+    CHECK(saw_captured_ground);
+    CHECK(BattleChecksum(a.view().grid(), a.view().weapons(), a.view().bases(), a.view().infantry(), a.view().trenches(), a.view().tactics()) ==
+          BattleChecksum(b.view().grid(), b.view().weapons(), b.view().bases(), b.view().infantry(), b.view().trenches(), b.view().tactics()));
 }
 
 TEST_CASE("a player who drops during the countdown cancels the match") {
@@ -489,4 +495,77 @@ TEST_CASE("the real-time loop plays a match, and shutting down tells the clients
     CHECK(a.link().close_reason() == "server shut down");
     CHECK(b.link().close_reason() == "server shut down");
     CHECK(server.sessions() == 0);
+}
+
+TEST_CASE("trenches infantry and accepted smoke commands stay synchronized over delayed ENet") {
+    Server server(TestServer(2 * kTickRate, 10 * kTickRate));
+    REQUIRE(server.Start());
+    EnetLinkOptions options = LinkTo(server);
+    options.sim_lag_s = 0.035;
+    options.sim_jitter_s = 0.02;
+    std::array<std::unique_ptr<Link>, 2> links{MakeEnetLink(options), MakeEnetLink(options)};
+    std::array<MatchView, 2> views{MatchView(6), MatchView(6)};
+    bool queued[2] = {}, trench_requested[2] = {}, infantry_requested[2] = {};
+    bool tactic_requested[2] = {}, tactic_accepted[2] = {}, saw_smoke[2] = {};
+    Driver driver{server};
+    REQUIRE(driver.Until([&](double now) {
+        for (int i = 0; i < 2; i++) {
+            links[i]->Pump(now);
+            if (!queued[i] && links[i]->status() == LinkStatus::Connected) {
+                links[i]->Send(MsgFindMatch{});
+                queued[i] = true;
+            }
+            ServerMsg message;
+            while (links[i]->Receive(message)) {
+                if (const auto* result = std::get_if<MsgTacticResult>(&message)) {
+                    CHECK(result->err == TacticError::Ok);
+                    tactic_accepted[i] |= result->err == TacticError::Ok;
+                }
+                views[i].OnMessage(message, now);
+            }
+            views[i].Update(now);
+            CHECK_FALSE(views[i].TakeRejection().has_value());
+            CHECK_FALSE(views[i].TakeTacticRejection().has_value());
+            for (const auto& smoke : views[i].tactics().smokes)
+                saw_smoke[i] |= smoke.side == views[i].side() && smoke.ticks_left > 0;
+            const bool white = views[i].side() == Side::White;
+            const uint8_t col = white ? 3 : 9;
+            if (views[i].phase() == MatchView::Phase::Setup && !trench_requested[i]) {
+                if (const auto request = views[i].RequestPlace(3, col, white ? 16 : 3)) {
+                    links[i]->Send(*request);
+                    trench_requested[i] = true;
+                }
+            }
+            if (views[i].phase() == MatchView::Phase::Running && !infantry_requested[i]) {
+                if (const auto request = views[i].RequestPlace(2, col, white ? 17 : 2)) {
+                    links[i]->Send(*request);
+                    infantry_requested[i] = true;
+                }
+            }
+            if (views[i].phase() == MatchView::Phase::Running && infantry_requested[i] && !tactic_requested[i]) {
+                if (const auto request = views[i].RequestTactic(TacticType::Smoke, 6, white ? 10 : 9)) {
+                    links[i]->Send(*request);
+                    tactic_requested[i] = true;
+                }
+            }
+        }
+    }, [&] { return views[0].result() && views[1].result(); }));
+    for (int i = 0; i < 2; i++) {
+        CHECK(trench_requested[i]);
+        CHECK(infantry_requested[i]);
+        CHECK(tactic_requested[i]);
+        CHECK(tactic_accepted[i]);
+        CHECK(saw_smoke[i]);
+        CHECK(views[i].tactic_ghosts().empty());
+        CHECK(views[i].checksum_mismatches() == 0);
+        CHECK(views[i].checksums_verified() > 0);
+        REQUIRE(views[i].trenches().size() == 2);
+        for (const auto& trench : views[i].trenches()) CHECK(trench.dig_ticks == kTrenchBuildTicks);
+        CHECK(views[i].grid().Count(Side::White) > kCols * kRearZoneRows);
+        CHECK(views[i].grid().Count(Side::Black) > kCols * kRearZoneRows);
+        CHECK(views[i].ghosts().empty());
+        CHECK(views[i].result()->winner == Winner::Draw);
+    }
+    CHECK(BattleChecksum(views[0].grid(), views[0].weapons(), views[0].bases(), views[0].infantry(), views[0].trenches(), views[0].tactics()) ==
+          BattleChecksum(views[1].grid(), views[1].weapons(), views[1].bases(), views[1].infantry(), views[1].trenches(), views[1].tactics()));
 }
